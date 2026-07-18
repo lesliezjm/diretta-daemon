@@ -1658,6 +1658,7 @@ void AudioEngine::setTrackChangeCallback(const TrackChangeCallback& callback) {
 
 void AudioEngine::setCurrentURI(const std::string& uri, const std::string& metadata, bool forceReopen) {
     std::lock_guard<std::mutex> lock(m_mutex);
+    m_trackGeneration.fetch_add(1, std::memory_order_acq_rel);
 
     // CRITICAL: Si on change d'URI pendant la lecture, fermer les décodeurs
     // pour forcer l'ouverture de la nouvelle piste
@@ -1973,9 +1974,10 @@ bool AudioEngine::process(size_t samplesNeeded) {
             if (!openCurrentTrack()) {
                 std::cerr << "[AudioEngine] Failed to reopen track" << std::endl;
                 m_state = State::STOPPED;
-                if (m_trackEndCallback) {
-                    m_trackEndCallback();
-                }
+                auto trackEndCallback = m_trackEndCallback;
+                uint64_t endedGeneration = m_trackGeneration.load(std::memory_order_acquire);
+                lock.unlock();
+                if (trackEndCallback) trackEndCallback(endedGeneration);
                 return false;
             }
             m_samplesPlayed = 0;
@@ -2121,9 +2123,13 @@ bool AudioEngine::process(size_t samplesNeeded) {
             m_isDraining = false;
             m_state = State::STOPPED;
 
-            if (m_trackEndCallback) {
-                m_trackEndCallback();
-            }
+            // Renderer cleanup takes its own lifecycle mutex. Invoke it after
+            // releasing AudioEngine::m_mutex to keep the global lock order
+            // renderer -> audio and avoid racing a queue PlayNow command.
+            auto trackEndCallback = m_trackEndCallback;
+            uint64_t endedGeneration = m_trackGeneration.load(std::memory_order_acquire);
+            lock.unlock();
+            if (trackEndCallback) trackEndCallback(endedGeneration);
 
             return false;  // Stop processing, let DirettaOutput::stop() drain
         }

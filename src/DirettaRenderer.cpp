@@ -239,6 +239,7 @@ bool DirettaRenderer::playCurrentLocked() {
 
     m_idleTimerActive.store(false, std::memory_order_release);
     m_direttaReleased.store(false, std::memory_order_release);
+    m_disconnectCleanupPending.store(false, std::memory_order_release);
 
     if (m_audioEngine->getState() == AudioEngine::State::PLAYING) {
         DEBUG_LOG("[DirettaRenderer] Already playing, ignoring play");
@@ -648,7 +649,17 @@ bool DirettaRenderer::start(std::atomic<bool>* stopSignal) {
         // Track End Callback (notification target changed: m_ipc)
         //=====================================================================
 
-        m_audioEngine->setTrackEndCallback([this]() {
+        m_audioEngine->setTrackEndCallback([this](uint64_t endedGeneration) {
+            // AudioEngine releases its mutex before this callback. Taking the
+            // renderer mutex serializes target release with PlayNow/select
+            // commands. If a newer command won the race, it is authoritative
+            // and this stale EOF callback must not tear down the new stream.
+            std::lock_guard<std::mutex> rendererLock(m_mutex);
+            if (!m_audioEngine || m_audioEngine->getTrackGeneration() != endedGeneration ||
+                m_audioEngine->getState() != AudioEngine::State::STOPPED) {
+                DEBUG_LOG("[DirettaRenderer] Track-end cleanup superseded by a new command");
+                return;
+            }
             std::cout << "[DirettaRenderer] Track ended naturally" << std::endl;
 
             // AudioEngine transitions to STOPPED before invoking this callback.
@@ -657,6 +668,7 @@ bool DirettaRenderer::start(std::atomic<bool>* stopSignal) {
             // normal playlist end for a target disconnect.
             m_direttaReleased.store(true, std::memory_order_release);
             m_idleTimerActive.store(false, std::memory_order_release);
+            m_disconnectCleanupPending.store(false, std::memory_order_release);
 
             if (m_direttaSync) {
                 // Wait for ring buffer to drain before stopping.
@@ -784,6 +796,7 @@ bool DirettaRenderer::start(std::atomic<bool>* stopSignal) {
             // can acquire it and so a subsequent target reboot starts cleanly.
             m_direttaReleased.store(true, std::memory_order_release);
             m_idleTimerActive.store(false, std::memory_order_release);
+            m_disconnectCleanupPending.store(false, std::memory_order_release);
         };
 
         ipcCallbacks.onSeek = [this](double seconds) -> bool {
@@ -848,6 +861,12 @@ bool DirettaRenderer::start(std::atomic<bool>* stopSignal) {
 bool DirettaRenderer::selectTarget(int targetIndex, std::atomic<bool>* stopSignal) {
     std::cout << "[DirettaRenderer] Selecting target #" << (targetIndex + 1) << "..." << std::endl;
 
+    // A target switch supersedes any EOF cleanup that is waiting to acquire
+    // m_mutex after AudioEngine released its own lock.
+    if (m_audioEngine) {
+        m_audioEngine->invalidateTrackEnd();
+    }
+
     // Disable existing connection if any
     if (m_direttaSync) {
         m_direttaSync->disable();
@@ -861,6 +880,7 @@ bool DirettaRenderer::selectTarget(int targetIndex, std::atomic<bool>* stopSigna
     }
 
     std::cout << "[DirettaRenderer] Target #" << (targetIndex + 1) << " connected" << std::endl;
+    m_disconnectCleanupPending.store(false, std::memory_order_release);
 
     // Pre-connect warmup to eliminate first-play glitch
     {
@@ -941,6 +961,29 @@ void DirettaRenderer::audioThreadFunc() {
     uint32_t lastSampleRate = 0;
     size_t currentSamplesPerCall = 8192;
 
+    auto tryCleanupDisconnectedTarget = [this]() {
+        if (!m_disconnectCleanupPending.load(std::memory_order_acquire)) {
+            return;
+        }
+
+        std::unique_lock<std::mutex> lock(m_mutex, std::try_to_lock);
+        if (!lock.owns_lock()) {
+            return;
+        }
+        if (!m_disconnectCleanupPending.exchange(false, std::memory_order_acq_rel)) {
+            return;
+        }
+
+        if (m_direttaSync && !m_direttaSync->isOnline() &&
+            !m_direttaReleased.load(std::memory_order_acquire)) {
+            std::cerr << "[DirettaRenderer] Target disconnected during playback" << std::endl;
+            m_direttaSync->resetDisconnected();
+            m_direttaReleased.store(true, std::memory_order_release);
+            m_idleTimerActive.store(false, std::memory_order_release);
+            if (m_ipc) m_ipc->notifyStateChange("stopped");
+        }
+    };
+
     while (m_running) {
         if (!m_audioEngine) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -994,14 +1037,8 @@ void DirettaRenderer::audioThreadFunc() {
                     if (m_audioEngine->getState() == AudioEngine::State::STOPPED &&
                         m_direttaSync && !m_direttaSync->isOnline() &&
                         !m_direttaReleased.load(std::memory_order_acquire)) {
-                        std::unique_lock<std::mutex> lock(m_mutex, std::try_to_lock);
-                        if (lock.owns_lock()) {
-                            std::cerr << "[DirettaRenderer] Target disconnected during playback" << std::endl;
-                            m_direttaSync->resetDisconnected();
-                            m_direttaReleased.store(true, std::memory_order_release);
-                            m_idleTimerActive.store(false, std::memory_order_release);
-                            if (m_ipc) m_ipc->notifyStateChange("stopped");
-                        }
+                        m_disconnectCleanupPending.store(true, std::memory_order_release);
+                        tryCleanupDisconnectedTarget();
                     }
                     // No data available from decoder, brief pause
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -1011,6 +1048,12 @@ void DirettaRenderer::audioThreadFunc() {
                 }
             }
         } else {
+            // The first cleanup attempt may have coincided with a long-running
+            // select/play command. Retry on every idle loop until the renderer
+            // mutex is available; otherwise the SDK can retain a dead target
+            // session indefinitely.
+            tryCleanupDisconnectedTarget();
+
             // Auto-release Diretta target after idle timeout
             if (m_idleTimerActive.load(std::memory_order_acquire) &&
                 !m_direttaReleased.load(std::memory_order_acquire)) {

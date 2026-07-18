@@ -118,4 +118,8 @@ private:
     // Auto-release: free Diretta target after idle timeout for coexistence
     std::atomic<bool> m_idleTimerActive{false};
     std::atomic<bool> m_direttaReleased{false};
+    // A target failure can coincide with a control command holding m_mutex.
+    // Keep retrying cleanup after the one-shot audio callback returns so a
+    // stale SDK session can never survive until daemon restart.
+    std::atomic<bool> m_disconnectCleanupPending{false};
 };

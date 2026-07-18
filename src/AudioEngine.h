@@ -8,6 +8,7 @@
 #include <condition_variable>
 #include <functional>
 #include <thread>
+#include <cstdint>
 
 extern "C" {
 #include <libavformat/avformat.h>
@@ -296,7 +297,7 @@ public:
     /**
      * @brief Callback for track end
      */
-    using TrackEndCallback = std::function<void()>;
+    using TrackEndCallback = std::function<void(uint64_t)>;
 
     /**
      * @brief Callback after an asynchronous seek has actually completed.
@@ -339,6 +340,11 @@ public:
      * @param metadata Track metadata (optional)
      */
     void setCurrentURI(const std::string& uri, const std::string& metadata, bool forceReopen = false);
+
+    // Invalidates an EOF callback that has already left the audio mutex but is
+    // still waiting for renderer lifecycle ownership.
+    void invalidateTrackEnd() { m_trackGeneration.fetch_add(1, std::memory_order_acq_rel); }
+    uint64_t getTrackGeneration() const { return m_trackGeneration.load(std::memory_order_acquire); }
 
     /**
      * @brief Set next track URI for gapless playback
@@ -422,6 +428,7 @@ public:
 private:
     std::atomic<State> m_state;
     std::atomic<int> m_trackNumber;
+    std::atomic<uint64_t> m_trackGeneration{0};
 
     // Current and next track
     std::string m_currentURI;
