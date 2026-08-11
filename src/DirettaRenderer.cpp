@@ -667,6 +667,40 @@ bool DirettaRenderer::start(std::atomic<bool>* stopSignal) {
 
         IPCServer::Callbacks ipcCallbacks;
 
+        ipcCallbacks.onReadDeviceSettings = [this](DeviceSettingScope scope, bool defaults) {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (!m_direttaSync) {
+                DeviceSettingsReadResult result;
+                result.scope = scope;
+                result.errorCode = "target_unavailable";
+                result.error = "no Diretta target is selected";
+                return result;
+            }
+            return m_direttaSync->readDeviceSettings(scope, defaults);
+        };
+
+        ipcCallbacks.onApplyDeviceSettings = [this](
+            DeviceSettingScope scope, const std::string& baselineHash,
+            const std::vector<DeviceSettingChange>& changes) {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            DeviceSettingsApplyResult unavailable;
+            unavailable.scope = scope;
+            unavailable.baselineHash = baselineHash;
+            if (m_audioEngine &&
+                m_audioEngine->getState() != AudioEngine::State::STOPPED) {
+                unavailable.errorCode = "playback_active";
+                unavailable.error =
+                    "device settings can only be applied while stopped";
+                return unavailable;
+            }
+            if (!m_direttaSync) {
+                unavailable.errorCode = "target_unavailable";
+                unavailable.error = "no Diretta target is selected";
+                return unavailable;
+            }
+            return m_direttaSync->applyDeviceSettings(scope, baselineHash, changes);
+        };
+
         ipcCallbacks.onPlay = [this](const std::string& path, const std::string& metadata) -> bool {
             std::cout << "[DirettaRenderer] Play: " << path << std::endl;
             std::lock_guard<std::mutex> lock(m_mutex);

@@ -5,7 +5,7 @@ JSON over Unix domain socket. Line-delimited messages (one JSON object per line,
 ## Connection Model
 
 - **Multiple connections** can connect simultaneously
-- **All connections** can send: `discover_targets`, `status`, `acquire_control`, `release_control`
+- **All connections** can send: `discover_targets`, `status`, `config_schema`, `config_status`, `device_settings`, `acquire_control`, `release_control`
 - **Only one connection** at a time holds control (can send play/set_uri/queue_next/clear_next/play_now/pause/stop/seek/select_target)
 - **All connections** receive push notifications (state change, track change, position)
 
@@ -168,6 +168,110 @@ IPC thread reads a mutex-protected snapshot; it never invokes the SDK.
 Clients must ignore unknown fields. A major protocol change increments
 `schemaVersion`; clients must reject or explicitly negotiate a schema major
 version they do not understand.
+
+---
+
+### `device_settings`
+
+Read the SDK149.8 Target or Sink setting capabilities. This is an explicit
+device read: it does not read or write `diretta.conf`, and it does not require
+the control role.
+
+**Target request:**
+```json
+{"cmd":"device_settings","scope":"target","defaults":false}
+```
+
+**Sink request:**
+```json
+{"cmd":"device_settings","scope":"sink","defaults":false}
+```
+
+The response is capability-driven. `stringValue` is the exact SDK
+`TargetSettingInfo::Str` payload. It is the current string value only when
+`stringValueIsCurrent` is `true` (`TYPE_STRING`); for all other known and
+future types it is opaque SDK text and is never treated as a description or
+editable value. There is no fabricated firmware description field.
+
+```json
+{"ok":true,"device_settings":{
+  "schemaVersion":1,
+  "scope":"target",
+  "target":{"name":"Target A","output":"USB","address":"10.0.0.20","productId":42},
+  "baselineHash":"<64 lowercase hex characters>",
+  "settings":[
+    {"index":0,"type":"STRING","sdkType":1,"label":"Device name",
+     "stringValue":"Target A","stringValueIsCurrent":true,"options":[],
+     "value":0,"minimum":0,"maximum":64,"defaultValue":0,
+     "stringBoundsMeaningful":true,"writable":true,"combinedWritable":false},
+    {"index":1,"type":"FIX","sdkType":5,"label":"Firmware mode",
+     "stringValue":"fixed by firmware","stringValueIsCurrent":false,"options":[],
+     "value":1,"minimum":0,"maximum":1,"defaultValue":1,
+     "stringBoundsMeaningful":false,"writable":false,"combinedWritable":false}
+  ]
+}}
+```
+
+`TYPE_VALUE`, `TYPE_BOOL`, `TYPE_SELECT`, and `TYPE_BITS` expose numeric
+`value`/range data; `TYPE_SELECT` also exposes ordered `options`. `TYPE_FIX`,
+`TYPE_NONE`, and unknown/future SDK types are read-only. SDK149.8 does not
+document which type uses the combined `(string,uint16_t)` setter, so the
+daemon advertises `combinedWritable:false` and rejects combined changes.
+For `TYPE_STRING`, meaningful non-zero SDK `Min`/`Max` values are interpreted
+as UTF-8 byte bounds; all string changes also have a 4096-byte daemon cap.
+Requests are capped at 64 KiB.
+
+The baseline hash is bound to the selected target's stable SDK address and
+product ID, as well as scope, index, raw SDK type, typed values, bounds,
+defaults, and select options. Labels and non-current `Str` text are excluded
+so localization cannot change a baseline. A baseline read for Target A
+therefore cannot be reused after switching to Target B, even when their
+setting descriptors are identical.
+
+---
+
+### `apply_device_settings`
+
+Apply explicit device changes. This is control-only and is accepted only while
+transport is `stopped`; the daemon rechecks that state while holding the
+renderer lock. The request carries the baseline hash returned by a normal
+`device_settings` read (`defaults:false`).
+
+**Request:**
+```json
+{"cmd":"apply_device_settings","scope":"target",
+ "baseline_hash":"<hash from the selected target read>",
+ "changes":[{"index":0,"stringValue":"New name"},{"index":2,"value":1}]}
+```
+
+The daemon transaction order is strict:
+
+1. read a fresh non-default baseline and compare the target-bound hash;
+2. validate every change, including type, bounds, options, string size, and
+   read-only capabilities, before invoking any setter;
+3. stage every setter;
+4. call the scope-specific `Finale(..., true)` exactly once;
+5. read back and verify every changed string/numeric payload;
+6. on any stage, finalize, or readback failure, abort the partial transaction,
+   stage the captured baseline, finalize the rollback once, and read back the
+   restored baseline.
+
+Success returns `rollback_attempted:false` and `rollback_ok:true` (`true`
+means no rollback was needed and the transaction is safe). Failure returns the
+apply `errorCode` plus independent rollback status:
+
+```json
+{"ok":false,"scope":"target","target":{"name":"Target A","output":"USB","address":"10.0.0.20","productId":42},
+ "baselineHash":"<hash>","rollback_ok":false,"rollback_attempted":true,
+ "errorCode":"readback_mismatch","error":"device readback did not match setting 2"}
+```
+
+Common structured errors include `target_unavailable`, `playback_active`,
+`stale_baseline`, `invalid_request`, `invalid_value`, `invalid_select`,
+`invalid_string`, `unsupported_setting`, `combined_unsupported`,
+`device_settings_unavailable`, and `invalid_schema`. A rollback failure is
+never folded into the apply error: clients must treat `rollback_ok:false` as
+high severity and reload device settings before taking further action.
 
 ---
 
