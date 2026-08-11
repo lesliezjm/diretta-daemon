@@ -41,6 +41,11 @@ public:
     /** @brief Dump runtime statistics (called by SIGUSR1 handler) */
     void dumpStats() const;
 
+#ifdef DIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS
+    void diagnosticsTestRecordSdkError();
+    void diagnosticsTestDisableSync();
+#endif
+
 private:
     // Thread functions
     void audioThreadFunc();

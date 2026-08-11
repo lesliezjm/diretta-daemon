@@ -398,10 +398,12 @@ public:
     DiagnosticCounters diagnosticCounters() const;
 
 #ifdef DIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS
+    void diagnosticsTestSetEnabled(bool enabled) noexcept;
     void diagnosticsTestSetOnline(bool online, uint64_t latencyUs) noexcept;
     void diagnosticsTestConfigurePcm(std::size_t ringSize, int bytesPerBuffer);
     void diagnosticsTestFillBuffer(std::size_t bytes);
     void diagnosticsTestSetPrefillComplete(bool complete) noexcept;
+    void diagnosticsTestRecordSdkError() noexcept;
 #endif
 
     DeviceSettingsReadResult readDeviceSettings(DeviceSettingScope scope, bool defaults);

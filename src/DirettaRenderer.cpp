@@ -384,6 +384,13 @@ bool DirettaRenderer::start(std::atomic<bool>* stopSignal) {
         //=====================================================================
 
         m_ipc = std::make_unique<IPCServer>();
+        m_ipc->setDiagnosticCountersProvider([this]() {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (!m_direttaSync) {
+                return DiagnosticCounters{};
+            }
+            return m_direttaSync->diagnosticCounters();
+        });
 
         // Create AudioEngine
         m_audioEngine = std::make_unique<AudioEngine>();
@@ -837,6 +844,22 @@ bool DirettaRenderer::start(std::atomic<bool>* stopSignal) {
         return false;
     }
 }
+
+#ifdef DIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS
+void DirettaRenderer::diagnosticsTestRecordSdkError() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_direttaSync) {
+        m_direttaSync->diagnosticsTestRecordSdkError();
+    }
+}
+
+void DirettaRenderer::diagnosticsTestDisableSync() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_direttaSync) {
+        m_direttaSync->disable();
+    }
+}
+#endif
 
 //=============================================================================
 // Target Selection

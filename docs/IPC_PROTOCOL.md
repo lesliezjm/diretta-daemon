@@ -135,6 +135,29 @@ The IPC read itself does not advance `sequence`; freshness and sequence
 semantics belong to the provider. If no provider is configured, the server
 returns `{"ok":false,"error":"diagnostic_counters not available"}`.
 
+The renderer installs this provider while holding its renderer mutex. If the
+persistent `DirettaSync` object does not exist, the provider returns the zero,
+offline snapshot. If the object exists but is disabled or closed, its
+daemon-lifetime counters remain visible; the composed runtime fields are
+`online:false`, `latencyUs:0`, and `bufferLevelPermille:0`, without querying
+SDK runtime state. Reads therefore never reset counters and do not advance
+`sequence`.
+
+`reconnects` increments once, after `reconnectSelectedTarget()` completes
+successfully. Its already-online fast path and failed rediscovery, SDK-open, or
+other reconnect paths do not increment it.
+
+`sdkErrors` counts concrete failed SDK operations, once per failed invocation:
+each SDK open/reopen attempt that returns false or throws; unexpected sink
+configuration exceptions; each `setSink()` invocation that returns false or
+throws; transfer-profile SDK rejection or exception; failed
+`connectPrepare()`, `connect()`, or `connectWait()` invocations; and the
+single `waitForOnline()` timeout for an open attempt. Retries are separate SDK
+invocations, so each failed attempt is counted once and no enclosing failure
+return adds a duplicate. Local validation and expected unsupported-input
+results—including invalid PCM depth, unsupported forced PCM mode, and no
+supported PCM/DSD format—are not counted.
+
 ---
 
 ### `config_schema`

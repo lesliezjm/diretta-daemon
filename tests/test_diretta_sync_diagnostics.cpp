@@ -56,6 +56,7 @@ void testEarlyCallbackAndLifecyclePersistence() {
 void testRuntimeSnapshotDoesNotAdvanceSequence() {
     TestDirettaSync sync;
     sync.diagnosticsTestConfigurePcm(128, 16);
+    sync.diagnosticsTestSetEnabled(true);
     sync.diagnosticsTestSetOnline(true, 4321);
     sync.diagnosticsTestFillBuffer(32);
 
