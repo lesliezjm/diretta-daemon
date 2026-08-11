@@ -610,8 +610,8 @@ private:
     std::atomic<bool> m_draining{false};
     std::atomic<bool> m_workerActive{false};
 
-    // SDK 148 API: Application-managed buffer for getNewStream()
-    // SDK 148 changed getNewStream(Stream&) to getNewStream(diretta_stream&)
+    // SDK 149 API (application-managed buffer; introduced in SDK 148):
+    // getNewStream(Stream&) became getNewStream(diretta_stream&)
     // The application is now responsible for memory management:
     // - Allocate own buffer and assign to diretta_stream.Data.P
     // - Set diretta_stream.Size to buffer size

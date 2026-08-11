@@ -94,8 +94,23 @@ Check daemon logs: `sudo ./bin/DirettaRenderer --verbose`
 
 ### SDK not found
 ```bash
-make DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_148
+make DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_149_8
 ```
+
+### SDK baseline rejected
+
+The release build requires the official `DirettaHostSDK_149_8` directory and
+`DIRETTA::ReleaseNo=149`. Re-run a clean build with that package:
+
+```bash
+make DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_149_8 clean
+make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_149_8 NOLOG=1
+make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_149_8 \
+  NOLOG=1 verify-build-info
+```
+
+The SDK itself is a proprietary external dependency and must not be copied
+into this repository or a PureAlbum image.
 
 ### FFmpeg version mismatch
 Safe to ignore:

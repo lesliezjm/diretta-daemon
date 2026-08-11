@@ -153,12 +153,18 @@ $(info ════════════════════════�
 $(info )
 
 # ============================================
-# Diretta SDK Auto-Detection - SIMPLIFIED VERSION
+# Diretta SDK Auto-Detection and Release Baseline
 # ============================================
+
+# Phase 1 is intentionally a build-time baseline only.  No SDK 149 runtime
+# options are enabled here; changing the SDK must not silently change daemon
+# behaviour.
+DIRETTA_SDK_BASELINE_PACKAGE ?= 149_8
+DIRETTA_SDK_BASELINE_RELEASE ?= 149
+DIRETTA_SDK_ALLOW_NONBASELINE ?= 0
 
 ifdef DIRETTA_SDK_PATH
     SDK_PATH = $(DIRETTA_SDK_PATH)
-    SDK_VERSION = custom
     $(info ✓ Using SDK from environment: $(SDK_PATH))
 else
     # Search for DirettaHostSDK_* in common locations
@@ -167,9 +173,7 @@ else
     
     ifneq ($(SDK_CANDIDATES),)
         SDK_PATH = $(SDK_CANDIDATES)
-        SDK_VERSION = $(subst DirettaHostSDK_,,$(notdir $(SDK_PATH)))
         $(info ✓ SDK auto-detected: $(SDK_PATH))
-        $(info ✓ SDK version: $(SDK_VERSION))
     else
         $(info )
         $(info ❌ Diretta SDK not found!)
@@ -197,6 +201,32 @@ endif
 # Full paths to libraries
 SDK_LIB_DIRETTA = $(SDK_PATH)/lib/$(DIRETTA_LIB_NAME)
 SDK_LIB_ACQUA   = $(SDK_PATH)/lib/$(ACQUA_LIB_NAME)
+SDK_DIR_NAME = $(notdir $(patsubst %/,%,$(SDK_PATH)))
+SDK_PACKAGE_VERSION = $(patsubst DirettaHostSDK_%,%,$(SDK_DIR_NAME))
+SDK_RELEASE_HEADER = $(SDK_PATH)/Host/Release.hpp
+
+ifeq (,$(wildcard $(SDK_RELEASE_HEADER)))
+    $(error ❌ SDK release header not found: $(SDK_RELEASE_HEADER))
+endif
+
+SDK_RELEASE = $(shell sed -n 's/.*ReleaseNo[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$(SDK_RELEASE_HEADER)" | head -1)
+ifeq (,$(SDK_RELEASE))
+    $(error ❌ Could not read DIRETTA::ReleaseNo from $(SDK_RELEASE_HEADER))
+endif
+
+ifneq ($(SDK_PACKAGE_VERSION),$(DIRETTA_SDK_BASELINE_PACKAGE))
+    ifneq ($(DIRETTA_SDK_ALLOW_NONBASELINE),1)
+        $(error ❌ SDK package $(SDK_PACKAGE_VERSION) is not the required $(DIRETTA_SDK_BASELINE_PACKAGE); set DIRETTA_SDK_PATH to DirettaHostSDK_149_8 or explicitly use DIRETTA_SDK_ALLOW_NONBASELINE=1 for development only)
+    endif
+    $(warning ⚠️  Non-baseline SDK package $(SDK_PACKAGE_VERSION) allowed by DIRETTA_SDK_ALLOW_NONBASELINE=1)
+endif
+
+ifneq ($(SDK_RELEASE),$(DIRETTA_SDK_BASELINE_RELEASE))
+    ifneq ($(DIRETTA_SDK_ALLOW_NONBASELINE),1)
+        $(error ❌ SDK ReleaseNo $(SDK_RELEASE) is not the required $(DIRETTA_SDK_BASELINE_RELEASE); refusing non-baseline build)
+    endif
+    $(warning ⚠️  Non-baseline SDK release $(SDK_RELEASE) allowed by DIRETTA_SDK_ALLOW_NONBASELINE=1)
+endif
 
 ifeq (,$(wildcard $(SDK_LIB_DIRETTA)))
     $(info )
@@ -234,7 +264,25 @@ ifeq (,$(wildcard $(SDK_HEADER)))
     $(error ❌ SDK headers not found at: $(SDK_PATH)/Host/)
 endif
 
+SDK_HOST_SHA256 = $(shell sha256sum "$(SDK_LIB_DIRETTA)" 2>/dev/null | awk '{print $$1}')
+ifeq (,$(SDK_HOST_SHA256))
+    $(error ❌ sha256sum could not be calculated for $(SDK_LIB_DIRETTA))
+endif
+
+ifneq (,$(wildcard $(SDK_LIB_ACQUA)))
+    SDK_ACQUA_SHA256 = $(shell sha256sum "$(SDK_LIB_ACQUA)" 2>/dev/null | awk '{print $$1}')
+else
+    SDK_ACQUA_SHA256 = unavailable
+endif
+
+SDK_NOLOG = $(if $(NOLOG),1,0)
+CXXFLAGS += -DDIRETTA_SDK_PACKAGE_VERSION=\"$(SDK_PACKAGE_VERSION)\"
+CXXFLAGS += -DDIRETTA_SDK_RELEASE_NO=$(SDK_RELEASE)
+CXXFLAGS += -DDIRETTA_SDK_VARIANT=\"$(FULL_VARIANT)\"
+CXXFLAGS += -DDIRETTA_SDK_NOLOG=$(SDK_NOLOG)
+
 $(info ✓ SDK validation passed)
+$(info ✓ SDK package: $(SDK_PACKAGE_VERSION), ReleaseNo: $(SDK_RELEASE))
 $(info )
 
 # ============================================
@@ -348,7 +396,7 @@ $(info ║  Solutions:                                                      ║)
 $(info ║  1. Download matching headers:                                   ║)
 $(info ║     wget https://ffmpeg.org/releases/ffmpeg-5.1.2.tar.xz         ║)
 $(info ║     tar xf ffmpeg-5.1.2.tar.xz && mv ffmpeg-5.1.2 ffmpeg-headers ║)
-$(info ║     make clean && make                                           ║)
+$(info ║     make DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_149_8 clean      ║)
 $(info ║                                                                  ║)
 $(info ║  2. Or specify matching library path:                            ║)
 $(info ║     make FFMPEG_LIB_PATH=/path/to/ffmpeg-7.x/lib                 ║)
@@ -423,21 +471,65 @@ C_DEPENDS = $(C_OBJECTS:.o=.d)
 DEPENDS = $(OBJECTS:.o=.d) $(C_DEPENDS)
 
 TARGET = $(BINDIR)/DirettaRenderer
+BUILD_INFO = $(BINDIR)/DirettaRenderer.build-info
+
+# The stamp key prevents objects compiled against another SDK package,
+# release, architecture variant, or logging mode from being reused.
+SDK_BUILD_STAMP = $(OBJDIR)/.sdk-build-$(SDK_PACKAGE_VERSION)-$(SDK_RELEASE)-$(FULL_VARIANT)-$(SDK_NOLOG)-$(SDK_HOST_SHA256)-$(SDK_ACQUA_SHA256).stamp
+
+SDK_LINK_LIBS = $(SDK_LIB_DIRETTA)
+ifneq (,$(wildcard $(SDK_LIB_ACQUA)))
+    SDK_LINK_LIBS += $(SDK_LIB_ACQUA)
+endif
 
 # ============================================
 # Build Rules
 # ============================================
 
-.PHONY: all clean info show-arch list-variants
+.PHONY: all clean info show-arch list-variants build-info verify-build-info
 
-all: $(TARGET)
+all: $(TARGET) $(BUILD_INFO)
 	@echo ""
 	@echo "Build complete: $(TARGET)"
 	@echo "Architecture: IPC controlled (DirettaSync unified)"
 
-$(TARGET): $(OBJECTS) $(C_OBJECTS) | $(BINDIR)
+$(TARGET): $(OBJECTS) $(C_OBJECTS) $(SDK_LINK_LIBS) | $(BINDIR)
 	@echo "Linking $(TARGET)..."
 	$(CXX) $(OBJECTS) $(C_OBJECTS) $(LDFLAGS) $(LIBS) -o $(TARGET)
+
+$(BUILD_INFO): $(TARGET) | $(BINDIR)
+	@set -eu; \
+	git_commit=$$(git -C "$(CURDIR)" rev-parse HEAD 2>/dev/null || echo unknown); \
+	git_dirty=$$(test -z "$$(git -C "$(CURDIR)" status --porcelain 2>/dev/null)" && echo 0 || echo 1); \
+	binary_sha256=$$(sha256sum "$(TARGET)" | awk '{print $$1}'); \
+	{ \
+		echo "daemon_version=3.0.4"; \
+		echo "git_commit=$$git_commit"; \
+		echo "git_dirty=$$git_dirty"; \
+		echo "sdk_package=$(SDK_PACKAGE_VERSION)"; \
+		echo "sdk_release=$(SDK_RELEASE)"; \
+		echo "variant=$(FULL_VARIANT)"; \
+		echo "NOLOG=$(SDK_NOLOG)"; \
+		echo "sdk_host_sha256=$(SDK_HOST_SHA256)"; \
+		echo "sdk_acqua_sha256=$(SDK_ACQUA_SHA256)"; \
+		echo "binary_sha256=$$binary_sha256"; \
+		echo "build_date=$$(date -u +%Y-%m-%dT%H:%M:%SZ)"; \
+	} > "$@.tmp"; \
+	mv "$@.tmp" "$@"
+
+build-info: $(BUILD_INFO)
+	@cat $(BUILD_INFO)
+
+verify-build-info: $(BUILD_INFO)
+	@set -eu; \
+	test "$$(sed -n 's/^sdk_package=//p' $(BUILD_INFO))" = "$(DIRETTA_SDK_BASELINE_PACKAGE)"; \
+	test "$$(sed -n 's/^sdk_release=//p' $(BUILD_INFO))" = "$(DIRETTA_SDK_BASELINE_RELEASE)"; \
+	test "$$(sed -n 's/^variant=//p' $(BUILD_INFO))" = "$(FULL_VARIANT)"; \
+	test "$$(sed -n 's/^NOLOG=//p' $(BUILD_INFO))" = "$(SDK_NOLOG)"; \
+	recorded_sha=$$(sed -n 's/^binary_sha256=//p' $(BUILD_INFO)); \
+	actual_sha=$$(sha256sum $(TARGET) | awk '{print $$1}'); \
+	test "$$recorded_sha" = "$$actual_sha"; \
+	echo "Build info verified: SDK$(DIRETTA_SDK_BASELINE_PACKAGE), $(FULL_VARIANT), NOLOG=$(SDK_NOLOG), SHA256=$$actual_sha"
 
 $(OBJDIR)/%.o: $(SRCDIR)/%.cpp | $(OBJDIR)
 	@echo "Compiling $<..."
@@ -447,6 +539,12 @@ $(OBJDIR)/%.o: $(SRCDIR)/%.cpp | $(OBJDIR)
 $(OBJDIR)/%.o: $(SRCDIR)/%.c | $(OBJDIR)
 	@echo "Compiling $< (C/AVX)..."
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
+$(SDK_BUILD_STAMP):
+	@mkdir -p $(OBJDIR)
+	@touch $@
+
+$(OBJECTS) $(C_OBJECTS): $(SDK_BUILD_STAMP)
 
 $(OBJDIR):
 	@mkdir -p $(OBJDIR)

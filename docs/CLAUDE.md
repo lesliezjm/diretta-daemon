@@ -92,7 +92,8 @@ DirettaSync::getNewStream() [SDK thread]
 ## Build & Run
 
 ```bash
-make clean && make
+make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_149_8 clean
+make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_149_8
 sudo ./bin/DirettaRenderer                    # no target, use IPC
 sudo ./bin/DirettaRenderer --verbose          # debug logs
 ```
@@ -121,7 +122,7 @@ Manual playback flow:
 
 ## SDK Reference
 
-**SDK Location:** `../DirettaHostSDK_148/` (v148)
+**SDK Location:** `../DirettaHostSDK_149_8/` (v149.8 baseline)
 
 ### Thread Modes (`DIRETTA::Sync::THRED_MODE`)
 ```

@@ -25,10 +25,12 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 BINARY_PATH="$PROJECT_ROOT/bin/DirettaRenderer"
+BUILD_INFO_PATH="$PROJECT_ROOT/bin/DirettaRenderer.build-info"
 
 echo "Script location: $SCRIPT_DIR"
 echo "Project root:    $PROJECT_ROOT"
 echo "Looking for binary at: $BINARY_PATH"
+echo "Looking for build info at: $BUILD_INFO_PATH"
 echo ""
 
 # Check if binary exists
@@ -41,7 +43,17 @@ if [ ! -f "$BINARY_PATH" ]; then
     exit 1
 fi
 
+if [ ! -f "$BUILD_INFO_PATH" ]; then
+    echo "Build info not found at: $BUILD_INFO_PATH"
+    echo ""
+    echo "Please rebuild the daemon with the pinned SDK149.8 baseline:"
+    echo "  cd $PROJECT_ROOT"
+    echo "  make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_149_8 NOLOG=1"
+    exit 1
+fi
+
 echo "Binary found: $BINARY_PATH"
+echo "Build info found: $BUILD_INFO_PATH"
 echo ""
 
 echo "1. Creating installation directory..."
@@ -52,12 +64,17 @@ cp "$BINARY_PATH" "$INSTALL_DIR/"
 chmod +x "$INSTALL_DIR/DirettaRenderer"
 echo "   Binary copied to $INSTALL_DIR/DirettaRenderer"
 
-echo "3. Installing wrapper script..."
+echo "3. Copying build provenance..."
+cp "$BUILD_INFO_PATH" "$INSTALL_DIR/"
+chmod 0644 "$INSTALL_DIR/DirettaRenderer.build-info"
+echo "   Build info copied to $INSTALL_DIR/DirettaRenderer.build-info"
+
+echo "4. Installing wrapper script..."
 cp "$SCRIPT_DIR/start-renderer.sh" "$WRAPPER_SCRIPT"
 chmod +x "$WRAPPER_SCRIPT"
 echo "   Wrapper script installed: $WRAPPER_SCRIPT"
 
-echo "4. Creating default configuration file..."
+echo "5. Creating default configuration file..."
 if [ ! -f "$CONFIG_FILE" ]; then
     cp "$SCRIPT_DIR/diretta-renderer.conf" "$CONFIG_FILE"
     echo "   Configuration file created: $CONFIG_FILE"
@@ -79,14 +96,14 @@ else
     fi
 fi
 
-echo "5. Installing systemd service..."
+echo "6. Installing systemd service..."
 cp "$SCRIPT_DIR/diretta-renderer.service" "$SERVICE_FILE"
 echo "   Service file installed: $SERVICE_FILE"
 
-echo "6. Reloading systemd daemon..."
+echo "7. Reloading systemd daemon..."
 systemctl daemon-reload
 
-echo "7. Enabling service (start on boot)..."
+echo "8. Enabling service (start on boot)..."
 systemctl enable diretta-renderer.service
 
 echo ""

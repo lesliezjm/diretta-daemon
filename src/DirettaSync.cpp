@@ -535,7 +535,7 @@ void DirettaSync::logSinkCapabilities() {
     std::cout << "[DirettaSync]   DSD LSB: " << (info.checkSinkSupportDSDlsb() ? "YES" : "NO") << std::endl;
     std::cout << "[DirettaSync]   DSD MSB: " << (info.checkSinkSupportDSDmsb() ? "YES" : "NO") << std::endl;
 
-    // SDK 148: Log supported multi-stream modes
+    // SDK 149: Log supported multi-stream modes
     // supportMSmode is a bitmask: bit0=MS1, bit1=MS2, bit2=MS3
     // This field is populated by the SDK after the first connection completes,
     // so it reads 0 on the very first track.
@@ -881,7 +881,7 @@ bool DirettaSync::open(const AudioFormat& format) {
         return false;
     }
 
-    // SDK 148: Query format support after setSink to initialize internal structures
+    // SDK 149: Query format support after setSink to initialize internal structures
     // This may be required for stream objects to be properly allocated
     if (needFullConnect) {
         inquirySupportFormat(m_targetAddress);
@@ -984,7 +984,7 @@ void DirettaSync::close() {
     stop();
     disconnect(true);  // Wait for proper disconnection before returning
 
-    // SDK 148: Close SDK completely to allow clean reopen on next track
+    // SDK 149: Close SDK completely to allow clean reopen on next track
     DIRETTA::Sync::close();
     m_sdkOpen = false;
 
@@ -1089,7 +1089,7 @@ void DirettaSync::resetFailedConnection(const char* reason) {
 
     if (m_sdkOpen) {
         // Do not wait for an acknowledgement from a target that is known to be
-        // offline. Closing the SDK first also unblocks syncWorker() on SDK 148.
+        // offline. Closing the SDK first also unblocks syncWorker() on SDK 149.
         stop();
         disconnect(false);
         DIRETTA::Sync::close();
@@ -1150,7 +1150,7 @@ bool DirettaSync::reopenForFormatChange() {
     // NOTE: Do NOT call setSink() or inquirySupportFormat() here!
     // The caller will handle all configuration with the proper cycleTime
     // calculated from the new format. Calling setSink() twice with different
-    // parameters corrupts SDK 148's internal stream state.
+    // parameters corrupts SDK 149's internal stream state.
 
     DIRETTA_LOG("reopenForFormatChange complete (SDK reopened, awaiting caller config)");
     return true;
@@ -1848,8 +1848,8 @@ void DirettaSync::dumpStats() const {
 //=============================================================================
 
 bool DirettaSync::getNewStream(diretta_stream& baseStream) {
-    // SDK 148 API: Application-managed buffer
-    // SDK 148 changed from getNewStream(Stream&) to getNewStream(diretta_stream&)
+    // SDK 149 API (application-managed buffer; introduced in SDK 148)
+    // changed from getNewStream(Stream&) to getNewStream(diretta_stream&)
     // The application must manage memory: allocate buffer, assign to Data.P and Size
     // (Confirmed by Yu Harada: memory management is application's responsibility)
 
@@ -1886,7 +1886,7 @@ bool DirettaSync::getNewStream(diretta_stream& baseStream) {
         m_framesPerBufferAccumulator.store(acc, std::memory_order_relaxed);
     }
 
-    // SDK 148 WORKAROUND: Use our own buffer instead of Stream::resize()
+    // SDK 149 requirement: Use our own buffer instead of Stream::resize()
     // Resize our persistent buffer if needed
     if (m_streamData.size() != static_cast<size_t>(currentBytesPerBuffer)) {
         m_streamData.resize(currentBytesPerBuffer);

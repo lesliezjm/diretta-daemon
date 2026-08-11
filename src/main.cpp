@@ -22,6 +22,19 @@
 #define RENDERER_BUILD_DATE __DATE__
 #define RENDERER_BUILD_TIME __TIME__
 
+#ifndef DIRETTA_SDK_PACKAGE_VERSION
+#define DIRETTA_SDK_PACKAGE_VERSION "unknown"
+#endif
+#ifndef DIRETTA_SDK_RELEASE_NO
+#define DIRETTA_SDK_RELEASE_NO 0
+#endif
+#ifndef DIRETTA_SDK_VARIANT
+#define DIRETTA_SDK_VARIANT "unknown"
+#endif
+#ifndef DIRETTA_SDK_NOLOG
+#define DIRETTA_SDK_NOLOG 0
+#endif
+
 std::unique_ptr<DirettaRenderer> g_renderer;
 std::atomic<bool> g_running{true};
 
@@ -134,6 +147,10 @@ DirettaRenderer::Config parseArguments(int argc, char* argv[]) {
             std::cout << "  Diretta Host Daemon v" << RENDERER_VERSION << std::endl;
             std::cout << "═══════════════════════════════════════════════════════" << std::endl;
             std::cout << "Build: " << RENDERER_BUILD_DATE << " " << RENDERER_BUILD_TIME << std::endl;
+            std::cout << "SDK package: " << DIRETTA_SDK_PACKAGE_VERSION << std::endl;
+            std::cout << "SDK release: " << DIRETTA_SDK_RELEASE_NO << std::endl;
+            std::cout << "SDK variant: " << DIRETTA_SDK_VARIANT << std::endl;
+            std::cout << "SDK logging: " << (DIRETTA_SDK_NOLOG ? "disabled" : "enabled") << std::endl;
             std::cout << "═══════════════════════════════════════════════════════" << std::endl;
             exit(0);
         }
