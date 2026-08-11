@@ -35,6 +35,11 @@ struct DirettaRuntimeStatus {
     std::uint64_t cycleMinTimeUs = 0;
     std::size_t cycleSizeBytes = 0;
     std::size_t cyclePackets = 0;
+    // Frame-size capability read back from the SDK. The tuning model derives
+    // the transmission cycle from payload size, so this is its authoritative
+    // input rather than an MTU figure inferred on the PureAlbum side.
+    std::uint32_t frameMaxBytes = 0;
+    std::uint32_t frameNoneBaseMinBytes = 0;
     std::string transferMode;
     std::string msModeEffective;
     std::uint64_t latencyUs = 0;

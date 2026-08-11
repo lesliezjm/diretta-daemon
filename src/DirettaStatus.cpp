@@ -367,6 +367,10 @@ std::string buildConfigStatusJson(const DirettaStatusSnapshot& snapshot) {
     writer.unsignedValue(snapshot.runtime.cycleSizeBytes);
     writer.key("cyclePackets");
     writer.unsignedValue(snapshot.runtime.cyclePackets);
+    writer.key("frameMaxBytes");
+    writer.unsignedValue(snapshot.runtime.frameMaxBytes);
+    writer.key("frameNoneBaseMinBytes");
+    writer.unsignedValue(snapshot.runtime.frameNoneBaseMinBytes);
     writer.key("transferMode");
     writer.stringValue(snapshot.runtime.transferMode);
     writer.key("msModeEffective");

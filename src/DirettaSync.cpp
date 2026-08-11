@@ -746,6 +746,8 @@ void DirettaSync::refreshStatusSnapshot(bool online, const char* reason) {
     status.runtime.cycleMinTimeUs = cycleMinTimeUs;
     status.runtime.cycleSizeBytes = getCycleSize();
     status.runtime.cyclePackets = getCyclePackets();
+    status.runtime.frameMaxBytes = getFrameMax();
+    status.runtime.frameNoneBaseMinBytes = getNoneBaseMin();
     status.runtime.transferMode = selectedTransfer;
     status.runtime.msModeEffective = msEffective;
     status.runtime.latencyUs = getLatency().getMicroSeconds();
