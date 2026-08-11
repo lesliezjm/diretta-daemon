@@ -11,6 +11,7 @@
 
 #include "DirettaRingBuffer.h"
 #include "DirettaConfig.h"
+#include "DirettaStatus.h"
 
 #include <Sync.hpp>
 #include <Find.hpp>
@@ -391,6 +392,7 @@ public:
         readback.msModeAvailable = m_msModeAvailable.load(std::memory_order_acquire);
         return readback;
     }
+    DirettaStatusSnapshot getStatusSnapshot() const { return m_statusStore.snapshot(); }
 
     //=========================================================================
     // Playback Control
@@ -520,7 +522,7 @@ protected:
     bool getNewStream(diretta_stream& stream) override;
     bool getNewStreamCmp() override { return true; }
     bool startSyncWorker() override;
-    void statusUpdate() override {}
+    void statusUpdate() override;
 
 private:
     //=========================================================================
@@ -534,6 +536,8 @@ private:
     bool openSDK();  // Helper: calls DIRETTA::Sync::open() with config params
     void captureSdkReadback(bool online);
     void markSdkReadbackOffline();
+    void refreshStatusSnapshot(bool online, const char* reason);
+    void markStatusError(const char* key, const std::string& reason);
     bool reopenForFormatChange();
     void fullReset();
     void shutdownWorker();
@@ -570,6 +574,7 @@ private:
     //=========================================================================
 
     DirettaConfig m_config;
+    DirettaStatusStore m_statusStore;
     std::unique_ptr<DirettaCycleCalculator> m_calculator;
 
     // Target

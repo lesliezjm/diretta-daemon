@@ -449,6 +449,7 @@ BINDIR = bin
 # - DirettaSync.cpp replaces DirettaSyncAdapter.cpp + DirettaOutput.cpp
 SOURCES = \
     $(SRCDIR)/DirettaConfig.cpp \
+    $(SRCDIR)/DirettaStatus.cpp \
     $(SRCDIR)/main.cpp \
     $(SRCDIR)/DirettaRenderer.cpp \
     $(SRCDIR)/AudioEngine.cpp \
@@ -587,6 +588,10 @@ bin/test_transfer_profile: tests/test_transfer_profile.cpp src/DirettaConfig.cpp
 bin/test_sync_open_adapter: tests/test_sync_open_adapter.cpp src/DirettaConfig.cpp src/DirettaConfig.h | $(BINDIR)
 	@echo "Building SDK-header sync open adapter tests..."
 	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc -I$(SDK_PATH)/Host tests/test_sync_open_adapter.cpp src/DirettaConfig.cpp -o $@
+
+bin/test_diretta_status: tests/test_diretta_status.cpp src/DirettaStatus.cpp src/DirettaStatus.h src/DirettaConfig.cpp src/DirettaConfig.h | $(BINDIR)
+	@echo "Building host-only Diretta status tests..."
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_diretta_status.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp -o $@
 
 TEST_TARGET = $(BINDIR)/test_audio_memory
 TEST_SOURCES = $(SRCDIR)/test_audio_memory.cpp

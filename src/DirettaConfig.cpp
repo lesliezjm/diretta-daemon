@@ -424,6 +424,19 @@ ParseResult parseConfig(const std::map<std::string, std::string>& overrides,
         addError(result, "CYCLE_MIN_TIME must be zero or no greater than CYCLE_TIME for random mode");
     }
 
+    for (const auto& [key, value] : overrides) {
+        (void)value;
+        std::string canonicalKey = key;
+        if (canonicalKey == "FLEX_CYCLE") canonicalKey = "TRANSFER_MODE";
+        if (canonicalKey == "TARGET_PROFILE_LIMIT_TIME") {
+            canonicalKey = "TARGET_PROFILE_LIMIT";
+        }
+        if (supportedKeys.find(key) != supportedKeys.end() &&
+            canonicalKey != "FLEX_CYCLE") {
+            result.config.valueSources[canonicalKey] = ConfigValueSource::OVERRIDE;
+        }
+    }
+
     result.ok = result.errors.empty();
     return result;
 }

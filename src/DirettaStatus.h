@@ -1,0 +1,73 @@
+#ifndef DIRETTA_STATUS_H
+#define DIRETTA_STATUS_H
+
+#include "DirettaConfig.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <mutex>
+#include <string>
+
+enum class ParameterState {
+    EFFECTIVE,
+    PENDING_RESTART,
+    ADJUSTED,
+    UNSUPPORTED,
+    UNAVAILABLE,
+    ERROR,
+};
+
+const char* parameterStateName(ParameterState state);
+
+struct ParameterStatus {
+    std::string requested;
+    std::string effective;
+    std::string source;
+    ParameterState state = ParameterState::UNAVAILABLE;
+    std::string reason;
+};
+
+struct DirettaRuntimeStatus {
+    bool online = false;
+    std::uint64_t cycleTimeUs = 0;
+    std::uint64_t cycleMinTimeUs = 0;
+    std::size_t cycleSizeBytes = 0;
+    std::size_t cyclePackets = 0;
+    std::string transferMode;
+    std::string msModeEffective;
+    std::uint64_t latencyUs = 0;
+};
+
+struct DirettaStatusSnapshot {
+    int schemaVersion = 1;
+    std::string daemonVersion = "3.0.4";
+    std::string sdkPackage = "149_8";
+    int sdkRelease = 149;
+    std::map<std::string, ParameterStatus> parameters;
+    DirettaRuntimeStatus runtime;
+};
+
+class DirettaStatusStore {
+public:
+    DirettaStatusStore() = default;
+
+    DirettaStatusSnapshot snapshot() const;
+    void replace(const DirettaStatusSnapshot& snapshot);
+    void setParameter(const std::string& key, const ParameterStatus& status);
+    void setRuntime(const DirettaRuntimeStatus& runtime);
+
+private:
+    mutable std::mutex m_mutex;
+    DirettaStatusSnapshot m_snapshot;
+};
+
+ParameterStatus makeParameterStatus(std::string requested,
+                                    std::string effective,
+                                    std::string source,
+                                    ParameterState state,
+                                    std::string reason);
+
+DirettaStatusSnapshot makeStartupStatus(const DirettaConfig& config);
+
+#endif  // DIRETTA_STATUS_H

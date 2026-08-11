@@ -77,6 +77,27 @@ std::string pcmConversionName(int inputBits, int sinkBits, int inputBps, int dir
     return name.str();
 }
 
+std::string sdkMsModeName(int value) {
+    switch (value) {
+        case 0: return "none";
+        case 1: return "ms1";
+        case 2: return "ms2";
+        case 4: return "ms3";
+        case 5: return "auto";
+        default: return "unavailable";
+    }
+}
+
+std::string sdkProfileModeName(DIRETTA::Profile::ModeType mode) {
+    switch (mode) {
+        case DIRETTA::Profile::VARIABLE: return "variable";
+        case DIRETTA::Profile::FIX: return "fix";
+        case DIRETTA::Profile::RANDOM: return "random";
+        case DIRETTA::Profile::TRIANGOLO: return "triangolo";
+    }
+    return "unknown";
+}
+
 class RingAccessGuard {
 public:
     RingAccessGuard(std::atomic<int>& users, const std::atomic<bool>& reconfiguring)
@@ -186,6 +207,18 @@ DirettaSync::~DirettaSync() {
     DIRETTA_LOG("Destroyed");
 }
 
+void DirettaSync::statusUpdate() {
+    if (!m_sdkOpen.load(std::memory_order_acquire)) return;
+
+    const bool online = is_online();
+    if (online) {
+        captureSdkReadback(true);
+    } else {
+        markSdkReadbackOffline();
+    }
+    refreshStatusSnapshot(online, online ? "SDK status update" : "target offline");
+}
+
 //=============================================================================
 // Initialization (Enable/Disable like MPD)
 //=============================================================================
@@ -198,6 +231,7 @@ bool DirettaSync::enable(const DirettaConfig& config,
     }
 
     m_config = config;
+    m_statusStore.replace(makeStartupStatus(m_config));
     DIRETTA_LOG("Enabling...");
 
     if (!discoverTarget(stopSignal)) {
@@ -301,6 +335,152 @@ void DirettaSync::markSdkReadbackOffline() {
     m_msModeAvailable.store(false, std::memory_order_release);
 }
 
+void DirettaSync::refreshStatusSnapshot(bool online, const char* reason) {
+    DirettaStatusSnapshot status = m_statusStore.snapshot();
+    if (status.parameters.empty()) {
+        status = makeStartupStatus(m_config);
+    }
+
+    const bool actualOnline = online && is_online();
+    if (!actualOnline) {
+        for (auto& [key, parameter] : status.parameters) {
+            (void)key;
+            if (parameter.state == ParameterState::ERROR) continue;
+            parameter.effective = "unavailable";
+            parameter.state = ParameterState::UNAVAILABLE;
+            parameter.reason = reason != nullptr ? reason : "not connected";
+        }
+        status.runtime.online = false;
+        status.runtime.cycleTimeUs = 0;
+        status.runtime.cycleMinTimeUs = 0;
+        status.runtime.cycleSizeBytes = 0;
+        status.runtime.cyclePackets = 0;
+        status.runtime.transferMode = "unavailable";
+        status.runtime.msModeEffective = "unavailable";
+        status.runtime.latencyUs = 0;
+        m_statusStore.replace(status);
+        return;
+    }
+
+    const SyncReadback readback = getSyncReadback();
+    const std::uint64_t cycleTimeUs = getCycleTime().getMicroSeconds();
+    const std::uint64_t cycleMinTimeUs = getMinCycleTime().getMicroSeconds();
+    const std::string selectedTransfer = transferModeName(getEffectiveTransferMode());
+    const std::string sdkTransfer = sdkProfileModeName(getMode());
+    const std::string msEffective = readback.msModeAvailable
+        ? sdkMsModeName(readback.msModeEffective)
+        : "unavailable";
+
+    auto setEffective = [&](const char* key, const std::string& effective,
+                            const std::string& updateReason) {
+        ParameterStatus& parameter = status.parameters[key];
+        parameter.effective = effective;
+        parameter.state = parameter.requested == effective
+            ? ParameterState::EFFECTIVE
+            : ParameterState::ADJUSTED;
+        parameter.reason = updateReason;
+    };
+
+    setEffective("THREAD_MODE", std::to_string(readback.currentThreadMode),
+                 "SDK currentWorkMode()");
+    setEffective("CPU_AUDIO", std::to_string(readback.cpuMain),
+                 "SDK currentWorkMode(cpuMain,...)");
+    setEffective("CPU_OTHER", std::to_string(readback.cpuOther),
+                 "SDK currentWorkMode(...,cpuOther,...)");
+    setEffective("CPU_OTHER_RANGE", std::to_string(readback.cpuOtherRange),
+                 "SDK currentWorkMode(...,rngOther)");
+    setEffective("CYCLE_TIME", std::to_string(cycleTimeUs),
+                 "SDK getCycleTime()");
+    setEffective("CYCLE_MIN_TIME", std::to_string(cycleMinTimeUs),
+                 "SDK getMinCycleTime()");
+    setEffective("MTU", std::to_string(m_effectiveMTU),
+                 "value passed to SDK setSink()");
+    setEffective("TRANSFER_MODE", selectedTransfer,
+                 "selected=" + selectedTransfer + "; SDK getMode()=" + sdkTransfer);
+
+    ParameterStatus& fragments = status.parameters["TRANSFER_FRAGMENTS"];
+    fragments.effective = "unavailable";
+    fragments.state = ParameterState::UNAVAILABLE;
+    fragments.reason = "SDK149.8 has no transfer-fragment getter";
+
+    if (m_isDsdMode.load(std::memory_order_acquire)) {
+        ParameterStatus& pcm = status.parameters["PCM_OUTPUT_MODE"];
+        pcm.effective = "not_applicable";
+        pcm.state = ParameterState::UNSUPPORTED;
+        pcm.reason = "PCM output mode does not apply to DSD";
+    } else {
+        const int sinkBits = m_sinkBitDepth.load(std::memory_order_acquire);
+        if (sinkBits > 0) {
+            setEffective("PCM_OUTPUT_MODE",
+                         std::to_string(sinkBits) + "bit/" +
+                             pcmOutputModeName(m_config.pcmOutputMode),
+                         "negotiated sink bit depth and conversion policy");
+        } else {
+            ParameterStatus& pcm = status.parameters["PCM_OUTPUT_MODE"];
+            pcm.effective = "unavailable";
+            pcm.state = ParameterState::UNAVAILABLE;
+            pcm.reason = "sink format has not been negotiated";
+        }
+    }
+
+    ParameterStatus& targetLimit = status.parameters["TARGET_PROFILE_LIMIT"];
+    targetLimit.effective = "unavailable";
+    targetLimit.state = ParameterState::UNAVAILABLE;
+    targetLimit.reason = "SDK149.8 exposes no target-profile-limit getter";
+
+    ParameterStatus& infoCycle = status.parameters["INFO_CYCLE"];
+    infoCycle.effective = "unavailable";
+    infoCycle.state = ParameterState::UNAVAILABLE;
+    infoCycle.reason = "SDK149.8 exposes no info-cycle getter";
+
+    ParameterStatus& renderer = status.parameters["RENDERER_NAME"];
+    renderer.effective = "unavailable";
+    renderer.state = ParameterState::UNAVAILABLE;
+    renderer.reason = "SDK149.8 exposes no renderer-name getter";
+
+    if (readback.msModeAvailable) {
+        setEffective("MS_MODE_REQUEST", msEffective,
+                     "SDK is_MSmode() while online");
+        ParameterStatus& msEffectiveParameter = status.parameters["MS_MODE_EFFECTIVE"];
+        msEffectiveParameter.effective = msEffective;
+        msEffectiveParameter.state = ParameterState::EFFECTIVE;
+        msEffectiveParameter.reason = "SDK is_MSmode() while online";
+    } else {
+        ParameterStatus& msRequest = status.parameters["MS_MODE_REQUEST"];
+        msRequest.effective = "unavailable";
+        msRequest.state = ParameterState::UNAVAILABLE;
+        msRequest.reason = "SDK is_MSmode() is unavailable while offline";
+        ParameterStatus& msEffectiveParameter = status.parameters["MS_MODE_EFFECTIVE"];
+        msEffectiveParameter.effective = "unavailable";
+        msEffectiveParameter.state = ParameterState::UNAVAILABLE;
+        msEffectiveParameter.reason = "SDK is_MSmode() is unavailable while offline";
+    }
+
+    status.runtime.online = true;
+    status.runtime.cycleTimeUs = cycleTimeUs;
+    status.runtime.cycleMinTimeUs = cycleMinTimeUs;
+    status.runtime.cycleSizeBytes = getCycleSize();
+    status.runtime.cyclePackets = getCyclePackets();
+    status.runtime.transferMode = selectedTransfer;
+    status.runtime.msModeEffective = msEffective;
+    status.runtime.latencyUs = getLatency().getMicroSeconds();
+    m_statusStore.replace(status);
+}
+
+void DirettaSync::markStatusError(const char* key, const std::string& reason) {
+    DirettaStatusSnapshot status = m_statusStore.snapshot();
+    if (status.parameters.empty()) {
+        status = makeStartupStatus(m_config);
+    }
+    ParameterStatus& parameter = status.parameters[key];
+    parameter.effective = "unavailable";
+    parameter.state = ParameterState::ERROR;
+    parameter.reason = reason;
+    status.runtime.online = false;
+    status.runtime.msModeEffective = "unavailable";
+    m_statusStore.replace(status);
+}
+
 bool DirettaSync::openSyncConnection() {
     DIRETTA_LOG("Opening DIRETTA::Sync with threadMode=" << m_config.threadMode);
 
@@ -324,6 +504,8 @@ bool DirettaSync::openSyncConnection() {
     if (g_verbose) {
         logSinkCapabilities();
     }
+
+    refreshStatusSnapshot(false, "SDK open; target is offline");
 
     return true;
 }
@@ -940,6 +1122,7 @@ bool DirettaSync::open(const AudioFormat& format) {
         }
     } catch (const std::exception& e) {
         std::cerr << "[DirettaSync] Sink configuration failed: " << e.what() << std::endl;
+        markStatusError("PCM_OUTPUT_MODE", e.what());
         return false;
     }
 
@@ -965,8 +1148,11 @@ bool DirettaSync::open(const AudioFormat& format) {
 
     if (!sinkSet) {
         std::cerr << "[DirettaSync] Failed to set sink after " << maxAttempts << " attempts" << std::endl;
+        markStatusError("MTU", "SDK setSink() rejected the effective MTU");
         return false;
     }
+
+    refreshStatusSnapshot(false, "sink configured; awaiting online readback");
 
     // SDK 149: Query format support after setSink to initialize internal structures
     // This may be required for stream objects to be properly allocated
@@ -1026,6 +1212,7 @@ bool DirettaSync::open(const AudioFormat& format) {
     // online.  SDK149.8 documents that is_MSmode() returns MSMODE_NONE while
     // offline, which is not a valid effective readback for that state.
     captureSdkReadback(true);
+    refreshStatusSnapshot(true, "SDK readback captured");
 
     m_postOnlineDelayDone = false;
     m_stabilizationCount = 0;
@@ -1094,6 +1281,7 @@ void DirettaSync::close() {
     m_playing = false;
     m_paused = false;
     m_rebuffering.store(false, std::memory_order_relaxed);
+    refreshStatusSnapshot(false, "disconnected");
 
     // Reset cached consumer generation to force reload on next getNewStream()
     m_cachedConsumerGen = UINT32_MAX;
@@ -1212,6 +1400,7 @@ void DirettaSync::resetFailedConnection(const char* reason) {
     m_cachedConsumerGen = UINT32_MAX;
     m_openAbortRequested.store(false, std::memory_order_release);
     m_transitionWakeup.store(false, std::memory_order_release);
+    refreshStatusSnapshot(false, reason);
     DIRETTA_LOG("Failed connection reset complete");
 }
 
@@ -2284,6 +2473,7 @@ bool DirettaSync::applyTransferMode(TransferMode mode, ACQUA::Clock cycleTime) {
                                       minCycleUs, cycleUs, fragments);
         if (!result.ok) {
             DIRETTA_LOG("TargetProfile transfer selection failed: " << result.error);
+            markStatusError("TRANSFER_MODE", result.error);
             return false;
         }
         setConfigTransfer(static_cast<DIRETTA::Profile>(profileMaker));
@@ -2293,6 +2483,7 @@ bool DirettaSync::applyTransferMode(TransferMode mode, ACQUA::Clock cycleTime) {
                                       minCycleUs, cycleUs, fragments);
         if (!result.ok) {
             DIRETTA_LOG("SelfProfile transfer selection failed: " << result.error);
+            markStatusError("TRANSFER_MODE", result.error);
             return false;
         }
     }
@@ -2302,6 +2493,7 @@ bool DirettaSync::applyTransferMode(TransferMode mode, ACQUA::Clock cycleTime) {
     DIRETTA_LOG("Transfer profile requested=" << transferModeName(mode)
                 << " effective=" << transferModeName(result.effectiveMode)
                 << " cycle=" << cycleUs << "us fragments=" << fragments);
+    refreshStatusSnapshot(false, "transfer profile applied; awaiting online readback");
     return true;
 }
 
