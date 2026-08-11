@@ -10,6 +10,8 @@
 #ifndef IPC_SERVER_H
 #define IPC_SERVER_H
 
+#include "DirettaStatus.h"
+
 #include <string>
 #include <vector>
 #include <functional>
@@ -85,6 +87,8 @@ public:
         int trackNumber = 0;
         bool sinkOnline = false;
         int sinkBitDepth = 0;
+        DirettaStatusSnapshot configStatus;
+        bool hasConfigStatus = false;
     };
 
     using StatusProvider = std::function<StatusSnapshot()>;
@@ -148,6 +152,8 @@ private:
     void broadcast(const std::string& json);
     void broadcastBestEffort(const std::string& json);
     void sendStatus(int fd);
+    void sendConfigSchema(int fd);
+    void sendConfigStatus(int fd);
 
     //=========================================================================
     // JSON Helpers (hand-crafted, no external dependency)

@@ -92,6 +92,11 @@ void DirettaRenderer::waitForCallbackComplete() {
 IPCServer::StatusSnapshot DirettaRenderer::buildStatusSnapshot() {
     IPCServer::StatusSnapshot s;
 
+    if (m_direttaSync) {
+        s.configStatus = m_direttaSync->getStatusSnapshot();
+        s.hasConfigStatus = true;
+    }
+
     if (!m_audioEngine) {
         s.transport = "stopped";
         return s;
@@ -111,7 +116,7 @@ IPCServer::StatusSnapshot DirettaRenderer::buildStatusSnapshot() {
     s.format = info.isDSD ? "DSD" : "PCM";
     s.dsdRate = info.isDSD ? info.dsdRate : 0;
     s.trackNumber = m_audioEngine->getTrackNumber();
-    s.sinkOnline = m_direttaSync && m_direttaSync->isOnline();
+    s.sinkOnline = s.hasConfigStatus && s.configStatus.runtime.online;
     s.sinkBitDepth = s.sinkOnline ? m_direttaSync->getSinkBitDepth() : 0;
     s.bufferLevel = s.sinkOnline ? m_direttaSync->getBufferLevel() : 0.0f;
 

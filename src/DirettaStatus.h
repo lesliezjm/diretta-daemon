@@ -70,4 +70,10 @@ ParameterStatus makeParameterStatus(std::string requested,
 
 DirettaStatusSnapshot makeStartupStatus(const DirettaConfig& config);
 
+// New configuration payloads are built with an append-only JSON writer.  The
+// returned strings are JSON objects; IPCServer adds the command response
+// envelope around them.
+std::string buildConfigSchemaJson();
+std::string buildConfigStatusJson(const DirettaStatusSnapshot& snapshot);
+
 #endif  // DIRETTA_STATUS_H

@@ -103,6 +103,72 @@ Transport states: `playing`, `paused`, `stopped`
 `sinkOnline` reports the SDK connection to the physical target, while
 `sinkBitDepth` reports the negotiated output depth (zero while offline).
 
+`status` also includes `configSchemaVersion: 1`. The complete requested/effective
+configuration is intentionally not embedded in this high-frequency response;
+use `config_status` when it is needed.
+
+---
+
+### `config_schema`
+
+Read-only configuration schema. It is available before a target is selected and
+does not require the control role.
+
+**Request:**
+```json
+{"cmd":"config_schema"}
+```
+
+**Response (shape):**
+```json
+{"ok":true,"config_schema":{
+  "schemaVersion":1,
+  "daemonVersion":"3.0.4",
+  "sdk":{"package":"149_8","release":149},
+  "parameters":{
+    "THREAD_MODE":{"type":"integer","units":"bitmask","range":{"min":0,"max":65535},"restartRequired":true,"description":"SDK Sync thread mode bitmask"},
+    "CYCLE_TIME":{"type":"integer_or_auto","units":"microseconds","range":{"min":333,"max":100000},"values":["auto"],"restartRequired":true,"description":"Target cycle time; omission or auto keeps daemon format policy"},
+    "CYCLE_MIN_TIME":{"type":"integer","units":"microseconds","range":{"min":0,"max":100000},"restartRequired":false,"description":"Minimum cycle time used by random transfer mode"},
+    "MTU":{"type":"integer_or_auto","units":"bytes","range":{"min":0,"max":65535},"values":["auto"],"restartRequired":false,"description":"Sink MTU; zero selects measurement/fallback"},
+    "TRANSFER_MODE":{"type":"enum","units":"mode","values":["auto","fix","var","varmax","fixauto","varauto","random"],"aliases":["FLEX_CYCLE"],"restartRequired":false,"description":"Canonical SDK-native transfer profile"},
+    "PCM_OUTPUT_MODE":{"type":"enum","units":"mode","values":["auto","force16","force24","force32","prefer32"],"restartRequired":false,"description":"PCM sink bit-depth selection and conversion policy"},
+    "TARGET_PROFILE_LIMIT":{"type":"integer","units":"microseconds","range":{"min":0,"max":1000000},"aliases":["TARGET_PROFILE_LIMIT_TIME"],"restartRequired":true,"description":"Target ProfileMaker minimum cycle limit"},
+    "INFO_CYCLE":{"type":"integer","units":"microseconds","range":{"min":1000,"max":10000000},"restartRequired":true,"description":"SDK information packet cycle"},
+    "MS_MODE_REQUEST":{"type":"enum","units":"mode","values":["auto","none","ms1","ms2","ms3"],"restartRequired":true,"description":"SDK multi-stream request; effective value is read-only"}
+  }
+}}
+```
+
+The actual response also describes `TRANSFER_FRAGMENTS`, `CPU_AUDIO`,
+`CPU_OTHER`, `CPU_OTHER_RANGE`, and `RENDERER_NAME`. `MS_MODE_REQUEST` is the
+canonical configuration key; `--ms-mode` is only the CLI spelling.
+
+---
+
+### `config_status`
+
+Read-only requested/effective configuration and cached SDK runtime state. The
+IPC thread reads a mutex-protected snapshot; it never invokes the SDK.
+
+**Request:**
+```json
+{"cmd":"config_status"}
+```
+
+**Offline response (fixture):**
+```json
+{"ok":true,"config_status":{"schemaVersion":1,"daemonVersion":"3.0.4","sdk":{"package":"149_8","release":149},"parameters":{"MS_MODE_REQUEST":{"requested":"auto","effective":"unavailable","source":"daemon_default","state":"unavailable","reason":"not connected"},"MS_MODE_EFFECTIVE":{"requested":"read_only","effective":"unavailable","source":"sdk_target","state":"unavailable","reason":"not connected"}},"runtime":{"online":false,"cycleTimeUs":0,"cycleMinTimeUs":0,"cycleSizeBytes":0,"cyclePackets":0,"transferMode":"unavailable","msModeEffective":"unavailable","latencyUs":0}}}
+```
+
+**Online response (fixture excerpt):**
+```json
+{"ok":true,"config_status":{"schemaVersion":1,"sdk":{"package":"149_8","release":149},"parameters":{"THREAD_MODE":{"requested":"272","effective":"272","source":"override","state":"effective","reason":"SDK currentWorkMode()"},"MS_MODE_REQUEST":{"requested":"auto","effective":"none","source":"override","state":"adjusted","reason":"SDK is_MSmode() while online"}},"runtime":{"online":true,"cycleTimeUs":10000,"cycleMinTimeUs":333,"cycleSizeBytes":8192,"cyclePackets":6,"transferMode":"varmax","msModeEffective":"none","latencyUs":12500}}}
+```
+
+Clients must ignore unknown fields. A major protocol change increments
+`schemaVersion`; clients must reject or explicitly negotiate a schema major
+version they do not understand.
+
 ---
 
 ### `acquire_control`

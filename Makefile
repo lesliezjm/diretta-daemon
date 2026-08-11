@@ -593,6 +593,10 @@ bin/test_diretta_status: tests/test_diretta_status.cpp src/DirettaStatus.cpp src
 	@echo "Building host-only Diretta status tests..."
 	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_diretta_status.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp -o $@
 
+bin/test_ipc_config: tests/test_ipc_config.cpp src/DirettaStatus.cpp src/DirettaStatus.h src/DirettaConfig.cpp src/DirettaConfig.h | $(BINDIR)
+	@echo "Building host-only IPC config tests..."
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_ipc_config.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp -o $@
+
 TEST_TARGET = $(BINDIR)/test_audio_memory
 TEST_SOURCES = $(SRCDIR)/test_audio_memory.cpp
 TEST_OBJECTS = $(TEST_SOURCES:$(SRCDIR)/%.cpp=$(OBJDIR)/%.o)

@@ -37,6 +37,8 @@ static constexpr char CMD_PAUSE[] = "pause";
 static constexpr char CMD_STOP[] = "stop";
 static constexpr char CMD_SEEK[] = "seek";
 static constexpr char CMD_STATUS[] = "status";
+static constexpr char CMD_CONFIG_SCHEMA[] = "config_schema";
+static constexpr char CMD_CONFIG_STATUS[] = "config_status";
 static constexpr char CMD_SHUTDOWN[] = "shutdown";
 static constexpr char CMD_DISCOVER_TARGETS[] = "discover_targets";
 static constexpr char CMD_SELECT_TARGET[] = "select_target";
@@ -317,6 +319,19 @@ void IPCServer::processLine(int fd, const std::string& line) {
     // Status command: available to all connections
     if (cmd == CMD_STATUS) {
         sendStatus(fd);
+        return;
+    }
+
+    // Configuration schema/status are read-only and available to every
+    // connection.  They are rendered from the cached snapshot; neither path
+    // invokes the SDK from this IPC thread.
+    if (cmd == CMD_CONFIG_SCHEMA) {
+        sendConfigSchema(fd);
+        return;
+    }
+
+    if (cmd == CMD_CONFIG_STATUS) {
+        sendConfigStatus(fd);
         return;
     }
 
@@ -602,6 +617,26 @@ void IPCServer::sendStatus(int fd) {
     sendJson(fd, buildOkWithStatus(snapshot));
 }
 
+void IPCServer::sendConfigSchema(int fd) {
+    sendJson(fd, "{\"ok\":true,\"config_schema\":" +
+                     buildConfigSchemaJson() + "}");
+}
+
+void IPCServer::sendConfigStatus(int fd) {
+    if (!m_statusProvider) {
+        sendJson(fd, buildError("config status not available"));
+        return;
+    }
+
+    const StatusSnapshot snapshot = m_statusProvider();
+    if (!snapshot.hasConfigStatus) {
+        sendJson(fd, buildError("config status not available"));
+        return;
+    }
+    sendJson(fd, "{\"ok\":true,\"config_status\":" +
+                     buildConfigStatusJson(snapshot.configStatus) + "}");
+}
+
 //=============================================================================
 // JSON Helpers
 //=============================================================================
@@ -612,7 +647,7 @@ std::string IPCServer::buildStatusJson(const StatusSnapshot& s) {
         "{\"transport\":\"%s\",\"path\":\"%s\",\"position\":%.1f,\"duration\":%.1f,"
         "\"sampleRate\":%u,\"bitDepth\":%u,\"channels\":%u,\"format\":\"%s\","
         "\"dsdRate\":%d,\"bufferLevel\":%.2f,\"trackNumber\":%d,"
-        "\"sinkOnline\":%s,\"sinkBitDepth\":%d}",
+        "\"sinkOnline\":%s,\"sinkBitDepth\":%d,\"configSchemaVersion\":1}",
         s.transport.c_str(), s.path.c_str(), s.position, s.duration,
         s.sampleRate, s.bitDepth, s.channels, s.format.c_str(),
         s.dsdRate, s.bufferLevel, s.trackNumber,
