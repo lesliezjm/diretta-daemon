@@ -587,6 +587,7 @@ private:
     ACQUA::IPAddress m_targetAddress;
     std::string m_targetName;
     std::string m_targetOutput;
+    std::uint64_t m_targetProductId = 0;
     int m_targetIndex = -1;
     uint32_t m_mtuOverride = 0;
     uint32_t m_effectiveMTU = 1500;

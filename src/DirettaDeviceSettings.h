@@ -1,7 +1,9 @@
 #ifndef DIRETTA_DEVICE_SETTINGS_H
 #define DIRETTA_DEVICE_SETTINGS_H
 
+#include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -20,6 +22,11 @@ enum class DeviceSettingType {
     BITS,
     UNKNOWN,
 };
+
+inline constexpr std::uint16_t DEVICE_SETTINGS_MAX_INDEX =
+    std::numeric_limits<std::uint16_t>::max();
+inline constexpr std::size_t DEVICE_SETTINGS_MAX_STRING_BYTES = 4096;
+inline constexpr std::size_t DEVICE_SETTINGS_MAX_REQUEST_BYTES = 64 * 1024;
 
 const char* deviceSettingScopeName(DeviceSettingScope scope);
 const char* deviceSettingTypeName(DeviceSettingType type);
@@ -59,6 +66,10 @@ struct DeviceSetting {
     int maximum = 0;
     int defaultValue = 0;
     bool writable = false;
+    // SDK149.8 does not document string units. When Min/Max are a valid,
+    // non-zero bounded pair for TYPE_STRING, the adapter interprets them as
+    // UTF-8 byte lengths; otherwise only the global string cap applies.
+    bool stringBoundsMeaningful = false;
     // SDK149.8 headers do not document which type requires the combined
     // string+uint16_t setter.  Production mapping leaves this false.  A
     // future adapter may set it only after proving that mapping explicitly.
@@ -67,6 +78,13 @@ struct DeviceSetting {
 
 DeviceSetting deviceSettingFromSdkRecord(std::uint16_t index,
                                          const SdkDeviceSettingRecord& record);
+
+// SDK records have no index field, so the returned list ordinal is the only
+// safe per-read index. More than 65536 records cannot be represented by the
+// SDK setter index and fail closed.
+bool deviceSettingsFromSdkRecords(const std::vector<SdkDeviceSettingRecord>& records,
+                                  std::vector<DeviceSetting>& settings,
+                                  std::string& error);
 
 class DeviceSettingsBackend {
 public:
@@ -92,6 +110,7 @@ struct DeviceSettingsTarget {
     std::string name;
     std::string output;
     std::string address;
+    std::uint64_t productId = 0;
 };
 
 struct DeviceSettingsReadResult {
@@ -123,6 +142,7 @@ struct DeviceSettingsApplyResult {
 };
 
 std::string hashDeviceSettings(DeviceSettingScope scope,
+                               const DeviceSettingsTarget& target,
                                const std::vector<DeviceSetting>& settings);
 
 class DeviceSettingsAdapter {

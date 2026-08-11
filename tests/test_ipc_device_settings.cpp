@@ -78,7 +78,7 @@ DeviceSettingsReadResult makeReadResult(DeviceSettingScope scope) {
     result.scope = scope;
     result.target = {true, "Target fixture", "USB", "10.0.0.20"};
     result.settings = {makeStringSetting()};
-    result.baselineHash = hashDeviceSettings(scope, result.settings);
+    result.baselineHash = hashDeviceSettings(scope, result.target, result.settings);
     return result;
 }
 
@@ -114,7 +114,7 @@ void testDeviceSettingsCommands() {
         applied.ok = true;
         applied.scope = scope;
         applied.target = result.target;
-        applied.baselineHash = hashDeviceSettings(scope, result.settings);
+        applied.baselineHash = hashDeviceSettings(scope, result.target, result.settings);
         applied.settings = result.settings;
         applied.rollbackOk = true;
         return applied;

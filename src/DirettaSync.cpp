@@ -33,9 +33,8 @@ public:
             return {};
         }
 
-        std::vector<DeviceSetting> settings;
-        settings.reserve(info.size());
-        std::uint16_t index = 0;
+        std::vector<SdkDeviceSettingRecord> records;
+        records.reserve(info.size());
         for (const auto& sdkSetting : info) {
             SdkDeviceSettingRecord record;
             record.sdkType = static_cast<int>(sdkSetting.Type);
@@ -46,8 +45,13 @@ public:
             record.minimum = sdkSetting.Min;
             record.maximum = sdkSetting.Max;
             record.defaultValue = sdkSetting.Def;
-            settings.push_back(deviceSettingFromSdkRecord(index, record));
-            if (index != std::numeric_limits<std::uint16_t>::max()) ++index;
+            records.push_back(std::move(record));
+        }
+        std::vector<DeviceSetting> settings;
+        std::string schemaError;
+        if (!deviceSettingsFromSdkRecords(records, settings, schemaError)) {
+            m_lastError = schemaError;
+            return {};
         }
         return settings;
     }
@@ -285,12 +289,14 @@ namespace {
 DeviceSettingsTarget selectedDeviceSettingsTarget(bool selected,
                                                   const ACQUA::IPAddress& address,
                                                   const std::string& name,
-                                                  const std::string& output) {
+                                                  const std::string& output,
+                                                  std::uint64_t productId) {
     DeviceSettingsTarget target;
     target.selected = selected;
     target.name = name;
     target.output = output;
     target.address = address.get_full_str();
+    target.productId = productId;
     return target;
 }
 
@@ -323,7 +329,7 @@ DeviceSettingsReadResult DirettaSync::readDeviceSettings(DeviceSettingScope scop
     const bool selected = m_enabled.load(std::memory_order_acquire) &&
                           !m_targetAddress.is_empty_address();
     const DeviceSettingsTarget target = selectedDeviceSettingsTarget(
-        selected, m_targetAddress, m_targetName, m_targetOutput);
+        selected, m_targetAddress, m_targetName, m_targetOutput, m_targetProductId);
     if (!selected) {
         DeviceSettingsAdapter adapter(nullptr, target);
         return adapter.read(scope, defaults);
@@ -352,7 +358,7 @@ DeviceSettingsApplyResult DirettaSync::applyDeviceSettings(
     const bool selected = m_enabled.load(std::memory_order_acquire) &&
                           !m_targetAddress.is_empty_address();
     const DeviceSettingsTarget target = selectedDeviceSettingsTarget(
-        selected, m_targetAddress, m_targetName, m_targetOutput);
+        selected, m_targetAddress, m_targetName, m_targetOutput, m_targetProductId);
     if (!selected) {
         DeviceSettingsAdapter adapter(nullptr, target);
         return adapter.apply(scope, baselineHash, changes);
@@ -725,6 +731,7 @@ bool DirettaSync::discoverTarget(std::atomic<bool>* stopSignal) {
                 m_targetAddress = it->first;
                 m_targetName = it->second.targetName;
                 m_targetOutput = it->second.outputName;
+                m_targetProductId = it->second.productID;
                 DIRETTA_LOG("Selected: " << it->second.targetName);
             } else if (m_targetIndex > 0 && m_targetIndex < static_cast<int>(results.size())) {
                 auto it = results.begin();
@@ -732,12 +739,14 @@ bool DirettaSync::discoverTarget(std::atomic<bool>* stopSignal) {
                 m_targetAddress = it->first;
                 m_targetName = it->second.targetName;
                 m_targetOutput = it->second.outputName;
+                m_targetProductId = it->second.productID;
                 DIRETTA_LOG("Selected target #" << (m_targetIndex + 1));
             } else {
                 auto it = results.begin();
                 m_targetAddress = it->first;
                 m_targetName = it->second.targetName;
                 m_targetOutput = it->second.outputName;
+                m_targetProductId = it->second.productID;
                 DIRETTA_LOG("Selected first target: " << it->second.targetName);
             }
             return true;
@@ -860,6 +869,7 @@ bool DirettaSync::rediscoverSelectedTarget() {
             m_targetAddress = entry.first;
             m_targetName = info.targetName;
             m_targetOutput = info.outputName;
+            m_targetProductId = info.productID;
             m_targetIndex = index;
             DIRETTA_LOG("Rediscovered selected target at index " << (index + 1));
             return true;

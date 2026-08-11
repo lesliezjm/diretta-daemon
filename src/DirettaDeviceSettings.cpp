@@ -46,6 +46,11 @@ bool numericSetterCanRepresent(const SdkDeviceSettingRecord& record) {
            record.maximum <= std::numeric_limits<std::uint16_t>::max();
 }
 
+bool stringBoundsAreMeaningful(const SdkDeviceSettingRecord& record) {
+    return record.minimum >= 0 && record.maximum >= record.minimum &&
+           record.maximum > 0;
+}
+
 void appendLengthPrefixed(std::string& output, std::string_view value) {
     output += std::to_string(value.size());
     output.push_back(':');
@@ -226,7 +231,8 @@ bool sameSettingValue(const DeviceSetting& left, const DeviceSetting& right) {
         left.minimum != right.minimum || left.maximum != right.maximum ||
         left.defaultValue != right.defaultValue ||
         left.options != right.options ||
-        left.stringValueIsCurrent != right.stringValueIsCurrent) {
+        left.stringValueIsCurrent != right.stringValueIsCurrent ||
+        left.stringBoundsMeaningful != right.stringBoundsMeaningful) {
         return false;
     }
     if (left.stringValueIsCurrent && left.stringValue != right.stringValue) return false;
@@ -268,6 +274,32 @@ bool validateNumericChange(const DeviceSetting& setting, int value,
         code = "invalid_select";
         message = "select setting " + std::to_string(setting.index) +
                   " does not contain that option index";
+        return false;
+    }
+    return true;
+}
+
+bool validateStringChange(const DeviceSetting& setting, const std::string& value,
+                          std::string& code, std::string& message) {
+    if (!setting.writable || setting.type != DeviceSettingType::STRING ||
+        !setting.stringValueIsCurrent) {
+        code = "unsupported_setting";
+        message = "setting " + std::to_string(setting.index) +
+                  " does not expose a writable string payload";
+        return false;
+    }
+    // SDK149.8 does not specify another unit for TYPE_STRING bounds. Treat
+    // the payload as UTF-8 and validate its byte length; all unbounded values
+    // still receive the local cap so a malformed client cannot allocate an
+    // unbounded setting payload.
+    const std::size_t byteLength = value.size();
+    if (byteLength > DEVICE_SETTINGS_MAX_STRING_BYTES ||
+        (setting.stringBoundsMeaningful &&
+         (byteLength < static_cast<std::size_t>(setting.minimum) ||
+          byteLength > static_cast<std::size_t>(setting.maximum)))) {
+        code = "invalid_string";
+        message = "string setting " + std::to_string(setting.index) +
+                  " is outside the target-provided byte range or local cap";
         return false;
     }
     return true;
@@ -375,6 +407,8 @@ void appendSettingJson(std::string& output, const DeviceSetting& setting) {
               ",\"minimum\":" + std::to_string(setting.minimum) +
               ",\"maximum\":" + std::to_string(setting.maximum) +
               ",\"defaultValue\":" + std::to_string(setting.defaultValue) +
+              ",\"stringBoundsMeaningful\":" +
+              std::string(setting.stringBoundsMeaningful ? "true" : "false") +
               ",\"writable\":" +
               std::string(setting.writable ? "true" : "false") +
               ",\"combinedWritable\":" +
@@ -578,6 +612,10 @@ bool parseRootFields(const std::string& json, DeviceSettingScope& scope,
                      bool* defaults, std::string* baselineHash,
                      std::vector<DeviceSettingChange>* changes,
                      std::string& error) {
+    if (json.size() > DEVICE_SETTINGS_MAX_REQUEST_BYTES) {
+        error = "request exceeds the 64 KiB device settings body limit";
+        return false;
+    }
     JsonParser parser(json);
     if (!parser.beginObject()) {
         error = "request must be a JSON object";
@@ -696,6 +734,8 @@ DeviceSetting deviceSettingFromSdkRecord(std::uint16_t index,
     setting.minimum = record.minimum;
     setting.maximum = record.maximum;
     setting.defaultValue = record.defaultValue;
+    setting.stringBoundsMeaningful =
+        setting.type == DeviceSettingType::STRING && stringBoundsAreMeaningful(record);
     setting.writable = setting.type == DeviceSettingType::STRING ||
                        (isNumericType(setting.type) && numericSetterCanRepresent(record));
     // No SDK149.8 header comment or enum identifies a combined setter type.
@@ -708,7 +748,25 @@ DeviceSetting deviceSettingFromSdkRecord(std::uint16_t index,
     return setting;
 }
 
+bool deviceSettingsFromSdkRecords(const std::vector<SdkDeviceSettingRecord>& records,
+                                  std::vector<DeviceSetting>& settings,
+                                  std::string& error) {
+    settings.clear();
+    error.clear();
+    if (records.size() > static_cast<std::size_t>(DEVICE_SETTINGS_MAX_INDEX) + 1) {
+        error = "SDK returned more than 65536 device settings; index space is exhausted";
+        return false;
+    }
+    settings.reserve(records.size());
+    for (std::size_t ordinal = 0; ordinal < records.size(); ++ordinal) {
+        settings.push_back(deviceSettingFromSdkRecord(
+            static_cast<std::uint16_t>(ordinal), records[ordinal]));
+    }
+    return true;
+}
+
 std::string hashDeviceSettings(DeviceSettingScope scope,
+                               const DeviceSettingsTarget& target,
                                const std::vector<DeviceSetting>& settings) {
     std::vector<DeviceSetting> ordered = settings;
     std::sort(ordered.begin(), ordered.end(), [](const DeviceSetting& left,
@@ -718,6 +776,8 @@ std::string hashDeviceSettings(DeviceSettingScope scope,
 
     std::string canonical;
     appendLengthPrefixed(canonical, deviceSettingScopeName(scope));
+    appendLengthPrefixed(canonical, target.address);
+    appendInteger(canonical, target.productId);
     for (const auto& setting : ordered) {
         appendInteger(canonical, setting.index);
         appendInteger(canonical, setting.sdkType);
@@ -756,7 +816,7 @@ DeviceSettingsReadResult DeviceSettingsAdapter::read(DeviceSettingScope scope, b
     result.scope = scope;
     result.target = m_target;
     result.settings = settings;
-    result.baselineHash = hashDeviceSettings(scope, result.settings);
+    result.baselineHash = hashDeviceSettings(scope, m_target, result.settings);
     return result;
 }
 
@@ -822,13 +882,8 @@ DeviceSettingsApplyResult DeviceSettingsAdapter::apply(
             if (!validateNumericChange(setting, *change.value,
                                        result.errorCode, result.error)) return result;
         } else if (hasString) {
-            if (!setting.writable || setting.type != DeviceSettingType::STRING ||
-                !setting.stringValueIsCurrent) {
-                result.errorCode = "unsupported_setting";
-                result.error = "setting " + std::to_string(change.index) +
-                               " does not expose a writable string payload";
-                return result;
-            }
+            if (!validateStringChange(*descriptor->second, *change.stringValue,
+                                      result.errorCode, result.error)) return result;
         } else if (hasValue) {
             if (!validateNumericChange(setting, *change.value,
                                        result.errorCode, result.error)) return result;
@@ -930,6 +985,7 @@ std::string buildDeviceSettingsReadJson(const DeviceSettingsReadResult& result) 
     appendJsonString(output, result.target.output);
     output += ",\"address\":";
     appendJsonString(output, result.target.address);
+    output += ",\"productId\":" + std::to_string(result.target.productId);
     output += "}";
     appendJsonKey(output, "baselineHash", first);
     appendJsonString(output, result.baselineHash);
@@ -954,7 +1010,8 @@ std::string buildDeviceSettingsApplyJson(const DeviceSettingsApplyResult& result
     appendJsonString(output, result.target.output);
     output += ",\"address\":";
     appendJsonString(output, result.target.address);
-    output += "},\"baselineHash\":";
+    output += ",\"productId\":" + std::to_string(result.target.productId) +
+              "},\"baselineHash\":";
     appendJsonString(output, result.baselineHash);
     output += ",\"rollback_ok\":" +
               std::string(result.rollbackOk ? "true" : "false") +
