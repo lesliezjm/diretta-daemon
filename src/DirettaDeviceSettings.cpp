@@ -51,6 +51,51 @@ bool stringBoundsAreMeaningful(const SdkDeviceSettingRecord& record) {
            record.maximum > 0;
 }
 
+bool isValidUtf8(std::string_view value) {
+    for (std::size_t i = 0; i < value.size();) {
+        const auto first = static_cast<unsigned char>(value[i]);
+        if (first <= 0x7f) {
+            ++i;
+            continue;
+        }
+        std::size_t width = 0;
+        unsigned char secondMinimum = 0x80;
+        unsigned char secondMaximum = 0xbf;
+        if (first >= 0xc2 && first <= 0xdf) {
+            width = 2;
+        } else if (first == 0xe0) {
+            width = 3;
+            secondMinimum = 0xa0;
+        } else if (first >= 0xe1 && first <= 0xec) {
+            width = 3;
+        } else if (first == 0xed) {
+            width = 3;
+            secondMaximum = 0x9f;
+        } else if (first >= 0xee && first <= 0xef) {
+            width = 3;
+        } else if (first == 0xf0) {
+            width = 4;
+            secondMinimum = 0x90;
+        } else if (first >= 0xf1 && first <= 0xf3) {
+            width = 4;
+        } else if (first == 0xf4) {
+            width = 4;
+            secondMaximum = 0x8f;
+        } else {
+            return false;
+        }
+        if (i + width > value.size()) return false;
+        const auto second = static_cast<unsigned char>(value[i + 1]);
+        if (second < secondMinimum || second > secondMaximum) return false;
+        for (std::size_t offset = 2; offset < width; ++offset) {
+            const auto continuation = static_cast<unsigned char>(value[i + offset]);
+            if (continuation < 0x80 || continuation > 0xbf) return false;
+        }
+        i += width;
+    }
+    return true;
+}
+
 void appendLengthPrefixed(std::string& output, std::string_view value) {
     output += std::to_string(value.size());
     output.push_back(':');
@@ -256,6 +301,12 @@ bool validateNumericChange(const DeviceSetting& setting, int value,
         message = "setting " + std::to_string(setting.index) + " is read-only";
         return false;
     }
+    if (setting.type == DeviceSettingType::SELECT && setting.options.empty()) {
+        code = "invalid_select";
+        message = "select setting " + std::to_string(setting.index) +
+                  " has no target-provided options";
+        return false;
+    }
     if (value < setting.minimum || value > setting.maximum ||
         value < 0 || value > std::numeric_limits<std::uint16_t>::max()) {
         code = "invalid_value";
@@ -286,6 +337,12 @@ bool validateStringChange(const DeviceSetting& setting, const std::string& value
         code = "unsupported_setting";
         message = "setting " + std::to_string(setting.index) +
                   " does not expose a writable string payload";
+        return false;
+    }
+    if (!isValidUtf8(value)) {
+        code = "invalid_string";
+        message = "string setting " + std::to_string(setting.index) +
+                  " is not valid UTF-8";
         return false;
     }
     // SDK149.8 does not specify another unit for TYPE_STRING bounds. Treat
@@ -743,6 +800,9 @@ DeviceSetting deviceSettingFromSdkRecord(std::uint16_t index,
     setting.combinedWritable = false;
     if (setting.type == DeviceSettingType::FIX ||
         setting.type == DeviceSettingType::UNKNOWN) {
+        setting.writable = false;
+    }
+    if (setting.type == DeviceSettingType::SELECT && setting.options.empty()) {
         setting.writable = false;
     }
     return setting;

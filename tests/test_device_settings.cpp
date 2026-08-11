@@ -315,6 +315,18 @@ void testValidationHappensBeforeAnyWrite() {
            "combined mapping limitation is structured");
     expect(backend.calls == std::vector<std::string>{"read"},
            "combined mapping rejection happens before any write");
+
+    backend.calls.clear();
+    select.options.clear();
+    backend.current = {select};
+    const auto emptyOptionsBaseline = adapter.read(DeviceSettingScope::SINK, false);
+    const auto emptyOptions = adapter.apply(
+        DeviceSettingScope::SINK, emptyOptionsBaseline.baselineHash,
+        {{3, std::nullopt, 0}});
+    expect(!emptyOptions.ok && emptyOptions.errorCode == "invalid_select",
+           "SELECT without target-provided options fails closed");
+    expect(backend.calls == std::vector<std::string>{"read", "read"},
+           "empty SELECT options are rejected before any setter");
 }
 
 void testAllTypesAndValidationStayBeforeWrites() {
@@ -394,6 +406,16 @@ void testStringBoundsAndSizeCap() {
     expect(validUtf8.ok, "TYPE_STRING validates UTF-8 payload by byte length");
 
     const auto current = adapter.read(DeviceSettingScope::TARGET, false);
+
+    backend.calls.clear();
+    const std::string invalidUtf8("\xC3\x28", 2);
+    const auto invalidUtf8Result = adapter.apply(
+        DeviceSettingScope::TARGET, current.baselineHash,
+        {{7, invalidUtf8, std::nullopt}});
+    expect(!invalidUtf8Result.ok && invalidUtf8Result.errorCode == "invalid_string",
+           "TYPE_STRING rejects malformed UTF-8 before writing");
+    expect(backend.calls == std::vector<std::string>{"read"},
+           "malformed UTF-8 is rejected before any setter");
 
     backend.calls.clear();
     const auto tooLong = adapter.apply(

@@ -218,7 +218,9 @@ editable value. There is no fabricated firmware description field.
 document which type uses the combined `(string,uint16_t)` setter, so the
 daemon advertises `combinedWritable:false` and rejects combined changes.
 For `TYPE_STRING`, meaningful non-zero SDK `Min`/`Max` values are interpreted
-as UTF-8 byte bounds; all string changes also have a 4096-byte daemon cap.
+as valid UTF-8 byte-length bounds; all string changes also have a 4096-byte
+daemon cap. A `TYPE_SELECT` descriptor without target-provided options is
+read-only and cannot be applied.
 Requests are capped at 64 KiB.
 
 The baseline hash is bound to the selected target's stable SDK address and
