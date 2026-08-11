@@ -13,6 +13,7 @@
 #include "DirettaConfig.h"
 #include "DirettaDeviceSettings.h"
 #include "DirettaStatus.h"
+#include "DirettaDiagnostics.h"
 
 #include <Sync.hpp>
 #include <Find.hpp>
@@ -394,6 +395,14 @@ public:
         return readback;
     }
     DirettaStatusSnapshot getStatusSnapshot() const { return m_statusStore.snapshot(); }
+    DiagnosticCounters diagnosticCounters() const;
+
+#ifdef DIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS
+    void diagnosticsTestSetOnline(bool online, uint64_t latencyUs) noexcept;
+    void diagnosticsTestConfigurePcm(std::size_t ringSize, int bytesPerBuffer);
+    void diagnosticsTestFillBuffer(std::size_t bytes);
+    void diagnosticsTestSetPrefillComplete(bool complete) noexcept;
+#endif
 
     DeviceSettingsReadResult readDeviceSettings(DeviceSettingScope scope, bool defaults);
     DeviceSettingsApplyResult applyDeviceSettings(
@@ -563,6 +572,7 @@ private:
     bool waitForOnline(unsigned int timeoutMs);
     void resetFailedConnection(const char* reason);
     void logSinkCapabilities();
+    bool isOnlineForDiagnostics() const;
 
     class ReconfigureGuard {
     public:
@@ -581,6 +591,7 @@ private:
 
     DirettaConfig m_config;
     DirettaStatusStore m_statusStore;
+    DirettaDiagnostics m_diagnostics;
     std::unique_ptr<DirettaCycleCalculator> m_calculator;
 
     // Target
@@ -676,6 +687,13 @@ private:
     // Allows sendAudio to skip reloading atomics when format hasn't changed
     std::atomic<uint32_t> m_formatGeneration{0};
 
+#ifdef DIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS
+    // Test-only runtime override. These members and their accessors are not
+    // present in production builds.
+    std::atomic<int> m_diagnosticsTestOnline{-1};
+    std::atomic<uint64_t> m_diagnosticsTestLatencyUs{0};
+#endif
+
     // Cached format values for sendAudio fast path (updated when generation changes)
     // Protected by generation counter check - no race with configureRingXXX
     uint32_t m_cachedFormatGen{0};
@@ -715,7 +733,7 @@ private:
     // Statistics
     std::atomic<int> m_streamCount{0};
     std::atomic<int> m_pushCount{0};
-    std::atomic<uint32_t> m_underrunCount{0};
+    std::atomic<uint32_t> m_sessionUnderrunCount{0};
     std::atomic<bool> m_rebuffering{false};              // Rebuffering after sustained underrun
 };
 

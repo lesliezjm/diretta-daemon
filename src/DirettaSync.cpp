@@ -207,6 +207,26 @@ private:
     bool active_;
 };
 
+class StreamCallbackDiagnosticsGuard final {
+public:
+    explicit StreamCallbackDiagnosticsGuard(DirettaDiagnostics& diagnostics) noexcept
+        : diagnostics_(diagnostics), started_(std::chrono::steady_clock::now()) {}
+
+    ~StreamCallbackDiagnosticsGuard() noexcept {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - started_).count();
+        diagnostics_.recordStreamCallback(
+            elapsed > 0 ? static_cast<uint64_t>(elapsed) : uint64_t{0});
+    }
+
+    StreamCallbackDiagnosticsGuard(const StreamCallbackDiagnosticsGuard&) = delete;
+    StreamCallbackDiagnosticsGuard& operator=(const StreamCallbackDiagnosticsGuard&) = delete;
+
+private:
+    DirettaDiagnostics& diagnostics_;
+    std::chrono::steady_clock::time_point started_;
+};
+
 class SelfProfileBackend final : public TransferProfileBackend {
 public:
     explicit SelfProfileBackend(DIRETTA::Sync& sync) : sync_(sync) {}
@@ -283,6 +303,65 @@ DirettaSync::~DirettaSync() {
     disable();
     DIRETTA_LOG("Destroyed");
 }
+
+#ifdef DIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS
+void DirettaSync::diagnosticsTestSetOnline(bool online, uint64_t latencyUs) noexcept {
+    m_diagnosticsTestLatencyUs.store(latencyUs, std::memory_order_relaxed);
+    m_diagnosticsTestOnline.store(online ? 1 : 0, std::memory_order_release);
+}
+
+void DirettaSync::diagnosticsTestConfigurePcm(std::size_t ringSize, int bytesPerBuffer) {
+    if (ringSize < 2 || bytesPerBuffer <= 0) {
+        return;
+    }
+
+    m_ringBuffer.resize(ringSize, 0x00);
+    m_sampleRate.store(44100, std::memory_order_release);
+    m_channels.store(2, std::memory_order_release);
+    m_bytesPerSample.store(2, std::memory_order_release);
+    m_inputBytesPerSample.store(2, std::memory_order_release);
+    m_inputBitDepth.store(16, std::memory_order_release);
+    m_sinkBitDepth.store(16, std::memory_order_release);
+    m_bytesPerBuffer.store(bytesPerBuffer, std::memory_order_release);
+    m_bytesPerFrame.store(4, std::memory_order_release);
+    m_framesPerBufferRemainder.store(0, std::memory_order_release);
+    m_framesPerBufferAccumulator.store(0, std::memory_order_release);
+    m_need24BitPack.store(false, std::memory_order_release);
+    m_need16To32Upsample.store(false, std::memory_order_release);
+    m_need16To24Upsample.store(false, std::memory_order_release);
+    m_isDsdMode.store(false, std::memory_order_release);
+    m_dsdConversionMode.store(DirettaRingBuffer::DSDConversionMode::Passthrough,
+                              std::memory_order_release);
+    m_currentFormat = AudioFormat(44100, 16, 2);
+
+    m_prefillTarget = 0;
+    m_prefillComplete.store(true, std::memory_order_release);
+    m_postOnlineDelayDone.store(true, std::memory_order_release);
+    m_silenceBuffersRemaining.store(0, std::memory_order_release);
+    m_stabilizationCount.store(0, std::memory_order_release);
+    m_stopRequested.store(false, std::memory_order_release);
+    m_draining.store(false, std::memory_order_release);
+    m_rebuffering.store(false, std::memory_order_release);
+    m_cachedFormatGen = UINT32_MAX;
+    m_cachedConsumerGen = UINT32_MAX;
+    m_formatGeneration.fetch_add(1, std::memory_order_release);
+    m_consumerStateGen.fetch_add(1, std::memory_order_release);
+}
+
+void DirettaSync::diagnosticsTestFillBuffer(std::size_t bytes) {
+    const std::size_t accepted = std::min(bytes, m_ringBuffer.getFreeSpace());
+    if (accepted == 0) {
+        return;
+    }
+
+    std::vector<uint8_t> data(accepted, 0x00);
+    m_ringBuffer.push(data.data(), accepted);
+}
+
+void DirettaSync::diagnosticsTestSetPrefillComplete(bool complete) noexcept {
+    m_prefillComplete.store(complete, std::memory_order_release);
+}
+#endif
 
 namespace {
 
@@ -2074,7 +2153,7 @@ void DirettaSync::stopPlayback(bool immediate) {
     m_openAbortRequested.store(false, std::memory_order_release);
 
     // Log accumulated underruns at session end
-    uint32_t underruns = m_underrunCount.exchange(0, std::memory_order_relaxed);
+    uint32_t underruns = m_sessionUnderrunCount.exchange(0, std::memory_order_relaxed);
     if (underruns > 0) {
         std::cerr << "[DirettaSync] Session had " << underruns << " underrun(s)" << std::endl;
     }
@@ -2146,7 +2225,7 @@ void DirettaSync::sendPreTransitionSilence() {
 size_t DirettaSync::sendAudio(const uint8_t* data, size_t numSamples) {
     if (m_draining.load(std::memory_order_acquire)) return 0;
     if (m_stopRequested.load(std::memory_order_acquire)) return 0;
-    if (!is_online()) return 0;
+    if (!isOnlineForDiagnostics()) return 0;
 
     RingAccessGuard ringGuard(m_ringUsers, m_reconfiguring);
     if (!ringGuard.active()) return 0;
@@ -2234,6 +2313,8 @@ size_t DirettaSync::sendAudio(const uint8_t* data, size_t numSamples) {
 
     // Check prefill completion
     if (written > 0) {
+        m_diagnostics.recordPush(static_cast<uint64_t>(written));
+
         if (pack24bit && m_lastS24EffectiveLogGen != gen) {
             DIRETTA_LOG("S24 hint="
                         << DirettaRingBuffer::s24PackModeName(m_ringBuffer.getS24Hint())
@@ -2271,6 +2352,51 @@ float DirettaSync::getBufferLevel() const {
     return static_cast<float>(m_ringBuffer.getAvailable()) / static_cast<float>(size);
 }
 
+bool DirettaSync::isOnlineForDiagnostics() const {
+#ifdef DIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS
+    const int testOnline = m_diagnosticsTestOnline.load(std::memory_order_acquire);
+    if (testOnline >= 0) {
+        return testOnline != 0;
+    }
+#endif
+
+    // Keep the diagnostics wrapper equivalent to the existing SDK admission
+    // check; wiring diagnostics must not change sendAudio admission semantics.
+    return const_cast<DirettaSync*>(this)->is_online();
+}
+
+DiagnosticCounters DirettaSync::diagnosticCounters() const {
+    DiagnosticCounters result = m_diagnostics.snapshot();
+    const bool online = isOnlineForDiagnostics();
+    result.online = online;
+
+#ifdef DIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS
+    const int testOnline = m_diagnosticsTestOnline.load(std::memory_order_acquire);
+    if (online && testOnline >= 0) {
+        result.latencyUs = m_diagnosticsTestLatencyUs.load(std::memory_order_relaxed);
+    } else if (online) {
+        result.latencyUs = const_cast<DirettaSync*>(this)->getLatency().getMicroSeconds();
+    } else {
+        result.latencyUs = 0;
+    }
+#else
+    result.latencyUs = online
+        ? const_cast<DirettaSync*>(this)->getLatency().getMicroSeconds()
+        : 0;
+#endif
+
+    const float bufferLevel = getBufferLevel();
+    if (!std::isfinite(bufferLevel) || bufferLevel <= 0.0f) {
+        result.bufferLevelPermille = 0;
+    } else if (bufferLevel >= 1.0f) {
+        result.bufferLevelPermille = 1000;
+    } else {
+        result.bufferLevelPermille = static_cast<uint32_t>(bufferLevel * 1000.0f);
+    }
+
+    return result;
+}
+
 void DirettaSync::dumpStats() const {
     std::cout << "\n════════════════════════════════════════" << std::endl;
     std::cout << "[DirettaSync] Runtime Statistics" << std::endl;
@@ -2303,7 +2429,7 @@ void DirettaSync::dumpStats() const {
     // Counters
     std::cout << "  Streams:     " << m_streamCount.load(std::memory_order_relaxed) << std::endl;
     std::cout << "  Pushes:      " << m_pushCount.load(std::memory_order_relaxed) << std::endl;
-    std::cout << "  Underruns:   " << m_underrunCount.load(std::memory_order_relaxed) << std::endl;
+    std::cout << "  Underruns:   " << m_sessionUnderrunCount.load(std::memory_order_relaxed) << std::endl;
 
     std::cout << "════════════════════════════════════════\n" << std::endl;
 }
@@ -2313,6 +2439,8 @@ void DirettaSync::dumpStats() const {
 //=============================================================================
 
 bool DirettaSync::getNewStream(diretta_stream& baseStream) {
+    StreamCallbackDiagnosticsGuard callbackDiagnostics(m_diagnostics);
+
     // SDK 149 API (application-managed buffer; introduced in SDK 148)
     // changed from getNewStream(Stream&) to getNewStream(diretta_stream&)
     // The application must manage memory: allocate buffer, assign to Data.P and Size
@@ -2468,6 +2596,12 @@ bool DirettaSync::getNewStream(diretta_stream& baseStream) {
                           << fillPct << "%) " << (currentIsDsd ? "[DSD]" : "[PCM]"));
     }
 
+    const bool bufferUnderrun = avail < static_cast<size_t>(currentBytesPerBuffer);
+    if (bufferUnderrun) {
+        m_sessionUnderrunCount.fetch_add(1, std::memory_order_relaxed);
+        m_diagnostics.recordUnderrun();
+    }
+
     // Rebuffering: hold silence until buffer recovers to threshold
     // Prevents stuttering ("CD skip" effect) when small data bursts trickle in
     // during a network stall — accumulates data for a clean resumption
@@ -2486,10 +2620,10 @@ bool DirettaSync::getNewStream(diretta_stream& baseStream) {
     }
 
     // Underrun detection — enter rebuffering mode for clean silence
-    if (avail < static_cast<size_t>(currentBytesPerBuffer)) {
-        m_underrunCount.fetch_add(1, std::memory_order_relaxed);
+    if (bufferUnderrun) {
         if (!m_rebuffering.load(std::memory_order_relaxed)) {
             m_rebuffering.store(true, std::memory_order_release);
+            m_diagnostics.recordRebufferEntry();
             LOG_WARN("[DirettaSync] Buffer underrun — entering rebuffering mode (avail=" << avail << ")");
         }
         std::memset(dest, currentSilenceByte, currentBytesPerBuffer);

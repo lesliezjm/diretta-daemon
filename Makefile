@@ -464,6 +464,7 @@ SOURCES = \
     $(SRCDIR)/DirettaRenderer.cpp \
     $(SRCDIR)/AudioEngine.cpp \
     $(SRCDIR)/DirettaSync.cpp \
+    $(SRCDIR)/DirettaDiagnostics.cpp \
     $(SRCDIR)/IPCServer.cpp
 
 # C sources (AVX optimized memcpy - x86 with AVX2 only)
@@ -626,6 +627,10 @@ bin/test_ipc_diagnostics: tests/test_ipc_diagnostics.cpp src/IPCServer.cpp src/I
 	@echo "Building host-only diagnostic counters IPC tests..."
 	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_ipc_diagnostics.cpp src/IPCServer.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp -o $@
 
+bin/test_diretta_sync_diagnostics: tests/test_diretta_sync_diagnostics.cpp src/DirettaSync.cpp src/DirettaSync.h src/DirettaDiagnostics.cpp src/DirettaDiagnostics.h src/DirettaDeviceSettings.cpp src/DirettaDeviceSettings.h src/DirettaStatus.cpp src/DirettaStatus.h src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
+	@echo "Building SDK DirettaSync diagnostics tests..."
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -DDIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS tests/test_diretta_sync_diagnostics.cpp src/DirettaSync.cpp src/DirettaDiagnostics.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp $(LDFLAGS) $(LIBS) -o $@
+
 TEST_TARGET = $(BINDIR)/test_audio_memory
 TEST_SOURCES = $(SRCDIR)/test_audio_memory.cpp
 TEST_OBJECTS = $(TEST_SOURCES:$(SRCDIR)/%.cpp=$(OBJDIR)/%.o)
@@ -640,7 +645,8 @@ FOCUSED_TEST_TARGETS = \
 	$(BINDIR)/test_device_settings \
 	$(BINDIR)/test_ipc_device_settings \
 	$(BINDIR)/test_diretta_diagnostics \
-	$(BINDIR)/test_ipc_diagnostics
+	$(BINDIR)/test_ipc_diagnostics \
+	$(BINDIR)/test_diretta_sync_diagnostics
 
 test: $(FOCUSED_TEST_TARGETS) $(TEST_TARGET)
 	@set -eu; \
