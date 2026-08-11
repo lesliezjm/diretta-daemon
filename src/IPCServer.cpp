@@ -42,6 +42,8 @@ static constexpr char CMD_CONFIG_STATUS[] = "config_status";
 static constexpr char CMD_SHUTDOWN[] = "shutdown";
 static constexpr char CMD_DISCOVER_TARGETS[] = "discover_targets";
 static constexpr char CMD_SELECT_TARGET[] = "select_target";
+static constexpr char CMD_DEVICE_SETTINGS[] = "device_settings";
+static constexpr char CMD_APPLY_DEVICE_SETTINGS[] = "apply_device_settings";
 
 //=============================================================================
 // Helpers
@@ -346,6 +348,25 @@ void IPCServer::processLine(int fd, const std::string& line) {
         return;
     }
 
+    // Device settings reads are explicitly read-only and available to every
+    // connection.  The callback owns target selection and SDK access.
+    if (cmd == CMD_DEVICE_SETTINGS) {
+        if (!m_callbacks.onReadDeviceSettings) {
+            sendJson(fd, buildErrorWithCode("device_settings_unavailable",
+                                           "device settings read is not available"));
+            return;
+        }
+        DeviceSettingsReadRequest request;
+        std::string parseError;
+        if (!parseDeviceSettingsReadRequest(line, request, parseError)) {
+            sendJson(fd, buildErrorWithCode("invalid_request", parseError));
+            return;
+        }
+        sendJson(fd, buildDeviceSettingsReadJson(
+                           m_callbacks.onReadDeviceSettings(request.scope, request.defaults)));
+        return;
+    }
+
     // Control commands: require control role
     if (cmd == CMD_ACQUIRE_CONTROL) {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -523,6 +544,39 @@ void IPCServer::processLine(int fd, const std::string& line) {
         } else {
             sendJson(fd, buildError("select_target not available"));
         }
+    } else if (cmd == CMD_APPLY_DEVICE_SETTINGS) {
+        if (!m_callbacks.onApplyDeviceSettings) {
+            sendJson(fd, buildErrorWithCode("device_settings_unavailable",
+                                           "device settings apply is not available"));
+            return;
+        }
+
+        DeviceSettingsApplyRequest request;
+        std::string parseError;
+        if (!parseDeviceSettingsApplyRequest(line, request, parseError)) {
+            sendJson(fd, buildErrorWithCode("invalid_request", parseError));
+            return;
+        }
+
+        DeviceSettingsApplyResult rejected;
+        rejected.scope = request.scope;
+        rejected.baselineHash = request.baselineHash;
+        if (!m_statusProvider) {
+            rejected.errorCode = "playback_state_unavailable";
+            rejected.error = "playback state is unavailable; refusing device settings apply";
+            sendJson(fd, buildDeviceSettingsApplyJson(rejected));
+            return;
+        }
+        const StatusSnapshot status = m_statusProvider();
+        if (status.transport != "stopped") {
+            rejected.errorCode = "playback_active";
+            rejected.error = "device settings can only be applied while stopped";
+            sendJson(fd, buildDeviceSettingsApplyJson(rejected));
+            return;
+        }
+
+        sendJson(fd, buildDeviceSettingsApplyJson(m_callbacks.onApplyDeviceSettings(
+                           request.scope, request.baselineHash, request.changes)));
     } else {
         sendJson(fd, buildError("unknown command: " + cmd));
     }
@@ -699,6 +753,16 @@ std::string IPCServer::buildError(const std::string& message) {
     std::string safe = message;
     std::replace(safe.begin(), safe.end(), '"', '\'');
     return "{\"ok\":false,\"error\":\"" + safe + "\"}";
+}
+
+std::string IPCServer::buildErrorWithCode(const std::string& code,
+                                           const std::string& message) {
+    std::string safeCode = code;
+    std::string safeMessage = message;
+    std::replace(safeCode.begin(), safeCode.end(), '"', '\'');
+    std::replace(safeMessage.begin(), safeMessage.end(), '"', '\'');
+    return "{\"ok\":false,\"errorCode\":\"" + safeCode +
+           "\",\"error\":\"" + safeMessage + "\"}";
 }
 
 std::string IPCServer::buildEvent(const std::string& eventName, const std::string& fields) {

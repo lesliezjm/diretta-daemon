@@ -607,6 +607,10 @@ bin/test_device_settings: tests/test_device_settings.cpp src/DirettaDeviceSettin
 	@echo "Building host-only device settings tests..."
 	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_device_settings.cpp src/DirettaDeviceSettings.cpp -o $@
 
+bin/test_ipc_device_settings: tests/test_ipc_device_settings.cpp src/IPCServer.cpp src/IPCServer.h src/DirettaDeviceSettings.cpp src/DirettaDeviceSettings.h src/DirettaStatus.cpp src/DirettaStatus.h src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
+	@echo "Building host-only device settings IPC tests..."
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_ipc_device_settings.cpp src/IPCServer.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp -o $@
+
 TEST_TARGET = $(BINDIR)/test_audio_memory
 TEST_SOURCES = $(SRCDIR)/test_audio_memory.cpp
 TEST_OBJECTS = $(TEST_SOURCES:$(SRCDIR)/%.cpp=$(OBJDIR)/%.o)
@@ -618,7 +622,8 @@ FOCUSED_TEST_TARGETS = \
 	$(BINDIR)/test_sync_open_adapter \
 	$(BINDIR)/test_diretta_status \
 	$(BINDIR)/test_ipc_config \
-	$(BINDIR)/test_device_settings
+	$(BINDIR)/test_device_settings \
+	$(BINDIR)/test_ipc_device_settings
 
 test: $(FOCUSED_TEST_TARGETS) $(TEST_TARGET)
 	@set -eu; \

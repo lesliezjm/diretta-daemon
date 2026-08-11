@@ -11,6 +11,7 @@
 #define IPC_SERVER_H
 
 #include "DirettaStatus.h"
+#include "DirettaDeviceSettings.h"
 
 #include <string>
 #include <vector>
@@ -39,6 +40,11 @@ public:
     using SeekCallback = std::function<bool(double seconds)>;
     using ShutdownCallback = std::function<void()>;
     using SelectTargetCallback = std::function<bool(int targetIndex)>;
+    using ReadDeviceSettingsCallback =
+        std::function<DeviceSettingsReadResult(DeviceSettingScope scope, bool defaults)>;
+    using ApplyDeviceSettingsCallback = std::function<DeviceSettingsApplyResult(
+        DeviceSettingScope scope, const std::string& baselineHash,
+        const std::vector<DeviceSettingChange>& changes)>;
 
     struct TargetInfo {
         int index;
@@ -67,6 +73,8 @@ public:
         ShutdownCallback onShutdown;
         SelectTargetCallback onSelectTarget;
         DiscoverTargetsCallback onDiscoverTargets;
+        ReadDeviceSettingsCallback onReadDeviceSettings;
+        ApplyDeviceSettingsCallback onApplyDeviceSettings;
     };
 
     //=========================================================================
@@ -163,6 +171,8 @@ private:
     static std::string buildOk();
     static std::string buildOkWithStatus(const StatusSnapshot& s);
     static std::string buildError(const std::string& message);
+    static std::string buildErrorWithCode(const std::string& code,
+                                          const std::string& message);
     static std::string buildEvent(const std::string& eventName, const std::string& fields);
     static std::string buildTargetsJson(const std::vector<TargetInfo>& targets);
 
