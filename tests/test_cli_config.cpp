@@ -94,6 +94,13 @@ void testProcessOptionsAndActions() {
     expect(quiet.ok && quiet.config.quiet && !quiet.config.verbose,
            "quiet selects WARN mode");
 
+    const CommandLineResult lowPriority = parse({"--rt-priority", "0"});
+    expect(lowPriority.ok && lowPriority.config.rtPriority == 1,
+           "legacy low RT priority is clamped to 1");
+    const CommandLineResult highPriority = parse({"--rt-priority", "120"});
+    expect(highPriority.ok && highPriority.config.rtPriority == 99,
+           "legacy high RT priority is clamped to 99");
+
     const CommandLineResult noTarget = parse({"--target", "0"});
     expect(noTarget.ok && noTarget.config.targetIndex == -1, "target zero means no target");
 

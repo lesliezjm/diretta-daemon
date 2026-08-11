@@ -1,5 +1,6 @@
 #include "DirettaConfig.h"
 
+#include <algorithm>
 #include <charconv>
 #include <cerrno>
 #include <initializer_list>
@@ -503,10 +504,13 @@ CommandLineResult parseCommandLine(int argc, char* argv[], std::size_t onlineCpu
         } else if (arg == "--rt-priority") {
             if (requireValue(i, arg, value)) {
                 int priority = 0;
-                if (!parseInteger(value, priority) || priority < 1 || priority > 99) {
-                    addError(result, "--rt-priority must be an integer in [1,99]");
+                if (!parseInteger(value, priority)) {
+                    addError(result, "--rt-priority must be an integer");
                 } else {
-                    result.config.rtPriority = priority;
+                    // Preserve the legacy daemon behavior: valid integers
+                    // outside the SCHED_FIFO range are warned/clamped by the
+                    // caller's effective setting rather than aborting startup.
+                    result.config.rtPriority = std::max(1, std::min(99, priority));
                 }
             }
         } else {
