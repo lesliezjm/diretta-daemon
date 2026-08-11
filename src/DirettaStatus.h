@@ -1,6 +1,7 @@
 #ifndef DIRETTA_STATUS_H
 #define DIRETTA_STATUS_H
 
+#include "DirettaBuildInfo.h"
 #include "DirettaConfig.h"
 
 #include <cstddef>
@@ -41,9 +42,9 @@ struct DirettaRuntimeStatus {
 
 struct DirettaStatusSnapshot {
     int schemaVersion = 1;
-    std::string daemonVersion = "3.0.4";
-    std::string sdkPackage = "149_8";
-    int sdkRelease = 149;
+    std::string daemonVersion = DIRETTA_DAEMON_VERSION;
+    std::string sdkPackage = DIRETTA_SDK_PACKAGE_VERSION;
+    int sdkRelease = DIRETTA_SDK_RELEASE_NO;
     std::map<std::string, ParameterStatus> parameters;
     DirettaRuntimeStatus runtime;
 };

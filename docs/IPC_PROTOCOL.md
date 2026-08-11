@@ -128,10 +128,10 @@ does not require the control role.
   "parameters":{
     "THREAD_MODE":{"type":"integer","units":"bitmask","range":{"min":0,"max":65535},"restartRequired":true,"description":"SDK Sync thread mode bitmask"},
     "CYCLE_TIME":{"type":"integer_or_auto","units":"microseconds","range":{"min":333,"max":100000},"values":["auto"],"restartRequired":true,"description":"Target cycle time; omission or auto keeps daemon format policy"},
-    "CYCLE_MIN_TIME":{"type":"integer","units":"microseconds","range":{"min":0,"max":100000},"restartRequired":false,"description":"Minimum cycle time used by random transfer mode"},
-    "MTU":{"type":"integer_or_auto","units":"bytes","range":{"min":0,"max":65535},"values":["auto"],"restartRequired":false,"description":"Sink MTU; zero selects measurement/fallback"},
-    "TRANSFER_MODE":{"type":"enum","units":"mode","values":["auto","fix","var","varmax","fixauto","varauto","random"],"aliases":["FLEX_CYCLE"],"restartRequired":false,"description":"Canonical SDK-native transfer profile"},
-    "PCM_OUTPUT_MODE":{"type":"enum","units":"mode","values":["auto","force16","force24","force32","prefer32"],"restartRequired":false,"description":"PCM sink bit-depth selection and conversion policy"},
+    "CYCLE_MIN_TIME":{"type":"integer","units":"microseconds","range":{"min":0,"max":100000},"restartRequired":true,"description":"Minimum cycle time used by random transfer mode"},
+    "MTU":{"type":"integer_or_auto","units":"bytes","range":{"min":0,"max":65535},"values":["auto"],"restartRequired":true,"description":"Sink MTU; zero selects measurement/fallback"},
+    "TRANSFER_MODE":{"type":"enum","units":"mode","values":["auto","fix","var","varmax","fixauto","varauto","random"],"aliases":["FLEX_CYCLE"],"restartRequired":true,"description":"Canonical SDK-native transfer profile"},
+    "PCM_OUTPUT_MODE":{"type":"enum","units":"mode","values":["auto","force16","force24","force32","prefer32"],"restartRequired":true,"description":"PCM sink bit-depth selection and conversion policy"},
     "TARGET_PROFILE_LIMIT":{"type":"integer","units":"microseconds","range":{"min":0,"max":1000000},"aliases":["TARGET_PROFILE_LIMIT_TIME"],"restartRequired":true,"description":"Target ProfileMaker minimum cycle limit"},
     "INFO_CYCLE":{"type":"integer","units":"microseconds","range":{"min":1000,"max":10000000},"restartRequired":true,"description":"SDK information packet cycle"},
     "MS_MODE_REQUEST":{"type":"enum","units":"mode","values":["auto","none","ms1","ms2","ms3"],"restartRequired":true,"description":"SDK multi-stream request; effective value is read-only"}

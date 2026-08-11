@@ -15,6 +15,7 @@ CC = gcc
 CXXFLAGS = -std=c++17 -Wall -Wextra -O3 -pthread
 CFLAGS = -O3 -Wall
 LDFLAGS = -O3 -pthread
+DAEMON_VERSION ?= 3.0.4
 
 # ============================================
 # Architecture Detection (unchanged from original)
@@ -280,6 +281,7 @@ CXXFLAGS += -DDIRETTA_SDK_PACKAGE_VERSION=\"$(SDK_PACKAGE_VERSION)\"
 CXXFLAGS += -DDIRETTA_SDK_RELEASE_NO=$(SDK_RELEASE)
 CXXFLAGS += -DDIRETTA_SDK_VARIANT=\"$(FULL_VARIANT)\"
 CXXFLAGS += -DDIRETTA_SDK_NOLOG=$(SDK_NOLOG)
+CXXFLAGS += -DDIRETTA_DAEMON_VERSION=\"$(DAEMON_VERSION)\"
 
 $(info ✓ SDK validation passed)
 $(info ✓ SDK package: $(SDK_PACKAGE_VERSION), ReleaseNo: $(SDK_RELEASE))
@@ -477,7 +479,7 @@ BUILD_INFO = $(BINDIR)/DirettaRenderer.build-info
 
 # The stamp key prevents objects compiled against another SDK package,
 # release, architecture variant, or logging mode from being reused.
-SDK_BUILD_STAMP = $(OBJDIR)/.sdk-build-$(SDK_PACKAGE_VERSION)-$(SDK_RELEASE)-$(FULL_VARIANT)-$(SDK_NOLOG)-$(SDK_HOST_SHA256)-$(SDK_ACQUA_SHA256).stamp
+SDK_BUILD_STAMP = $(OBJDIR)/.sdk-build-$(DAEMON_VERSION)-$(SDK_PACKAGE_VERSION)-$(SDK_RELEASE)-$(FULL_VARIANT)-$(SDK_NOLOG)-$(SDK_HOST_SHA256)-$(SDK_ACQUA_SHA256).stamp
 
 SDK_LINK_LIBS = $(SDK_LIB_DIRETTA)
 ifneq (,$(wildcard $(SDK_LIB_ACQUA)))
@@ -488,7 +490,7 @@ endif
 # Build Rules
 # ============================================
 
-.PHONY: all clean info show-arch list-variants build-info verify-build-info
+.PHONY: all clean info show-arch list-variants build-info verify-build-info test
 
 all: $(TARGET) $(BUILD_INFO)
 	@echo ""
@@ -505,7 +507,7 @@ $(BUILD_INFO): $(TARGET) | $(BINDIR)
 	git_dirty=$$(test -z "$$(git -C "$(CURDIR)" status --porcelain 2>/dev/null)" && echo 0 || echo 1); \
 	binary_sha256=$$(sha256sum "$(TARGET)" | awk '{print $$1}'); \
 	{ \
-		echo "daemon_version=3.0.4"; \
+		echo "daemon_version=$(DAEMON_VERSION)"; \
 		echo "git_commit=$$git_commit"; \
 		echo "git_dirty=$$git_dirty"; \
 		echo "sdk_package=$(SDK_PACKAGE_VERSION)"; \
@@ -571,29 +573,32 @@ info:
 # Test Target
 # ============================================
 
-CONFIG_TEST_CXXFLAGS = -std=c++17 -Wall -Wextra -O2 -pthread
+CONFIG_TEST_CXXFLAGS = -std=c++17 -Wall -Wextra -O2 -pthread \
+	-DDIRETTA_DAEMON_VERSION=\"g1-test-daemon-0.0.1\" \
+	-DDIRETTA_SDK_PACKAGE_VERSION=\"g1-test-sdk-149-8\" \
+	-DDIRETTA_SDK_RELEASE_NO=9149
 
-bin/test_diretta_config: tests/test_diretta_config.cpp src/DirettaConfig.cpp src/DirettaConfig.h | $(BINDIR)
+bin/test_diretta_config: tests/test_diretta_config.cpp src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
 	@echo "Building host-only DirettaConfig tests..."
 	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_diretta_config.cpp src/DirettaConfig.cpp -o $@
 
-bin/test_cli_config: tests/test_cli_config.cpp src/DirettaConfig.cpp src/DirettaConfig.h | $(BINDIR)
+bin/test_cli_config: tests/test_cli_config.cpp src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
 	@echo "Building host-only CLI config tests..."
 	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_cli_config.cpp src/DirettaConfig.cpp -o $@
 
-bin/test_transfer_profile: tests/test_transfer_profile.cpp src/DirettaConfig.cpp src/DirettaConfig.h | $(BINDIR)
+bin/test_transfer_profile: tests/test_transfer_profile.cpp src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
 	@echo "Building host-only transfer profile tests..."
 	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_transfer_profile.cpp src/DirettaConfig.cpp -o $@
 
-bin/test_sync_open_adapter: tests/test_sync_open_adapter.cpp src/DirettaConfig.cpp src/DirettaConfig.h | $(BINDIR)
+bin/test_sync_open_adapter: tests/test_sync_open_adapter.cpp src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
 	@echo "Building SDK-header sync open adapter tests..."
 	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc -I$(SDK_PATH)/Host tests/test_sync_open_adapter.cpp src/DirettaConfig.cpp -o $@
 
-bin/test_diretta_status: tests/test_diretta_status.cpp src/DirettaStatus.cpp src/DirettaStatus.h src/DirettaConfig.cpp src/DirettaConfig.h | $(BINDIR)
+bin/test_diretta_status: tests/test_diretta_status.cpp src/DirettaStatus.cpp src/DirettaStatus.h src/DirettaBuildInfo.h src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
 	@echo "Building host-only Diretta status tests..."
 	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_diretta_status.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp -o $@
 
-bin/test_ipc_config: tests/test_ipc_config.cpp src/DirettaStatus.cpp src/DirettaStatus.h src/DirettaConfig.cpp src/DirettaConfig.h | $(BINDIR)
+bin/test_ipc_config: tests/test_ipc_config.cpp src/DirettaStatus.cpp src/DirettaStatus.h src/DirettaBuildInfo.h src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
 	@echo "Building host-only IPC config tests..."
 	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_ipc_config.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp -o $@
 
@@ -601,9 +606,20 @@ TEST_TARGET = $(BINDIR)/test_audio_memory
 TEST_SOURCES = $(SRCDIR)/test_audio_memory.cpp
 TEST_OBJECTS = $(TEST_SOURCES:$(SRCDIR)/%.cpp=$(OBJDIR)/%.o)
 
-test: $(TEST_TARGET)
-	@echo "Running tests..."
-	@./$(TEST_TARGET)
+FOCUSED_TEST_TARGETS = \
+	$(BINDIR)/test_diretta_config \
+	$(BINDIR)/test_cli_config \
+	$(BINDIR)/test_transfer_profile \
+	$(BINDIR)/test_sync_open_adapter \
+	$(BINDIR)/test_diretta_status \
+	$(BINDIR)/test_ipc_config
+
+test: $(FOCUSED_TEST_TARGETS) $(TEST_TARGET)
+	@set -eu; \
+	for test_target in $(FOCUSED_TEST_TARGETS) $(TEST_TARGET); do \
+		echo "Running $$test_target..."; \
+		./$$test_target; \
+	done
 
 $(TEST_TARGET): $(TEST_OBJECTS) | $(BINDIR)
 	@echo "Linking $(TEST_TARGET)..."

@@ -9,6 +9,10 @@ namespace {
 
 int failures = 0;
 
+constexpr const char* kTestDaemonVersion = "g1-test-daemon-0.0.1";
+constexpr const char* kTestSdkPackage = "g1-test-sdk-149-8";
+constexpr int kTestSdkRelease = 9149;
+
 void expect(bool condition, const std::string& message) {
     if (!condition) {
         std::cerr << "FAIL: " << message << '\n';
@@ -16,14 +20,26 @@ void expect(bool condition, const std::string& message) {
     }
 }
 
+std::size_t countOccurrences(const std::string& text, const std::string& needle) {
+    std::size_t count = 0;
+    std::size_t offset = 0;
+    while ((offset = text.find(needle, offset)) != std::string::npos) {
+        ++count;
+        offset += needle.size();
+    }
+    return count;
+}
+
 void testSchema() {
     const std::string schema = buildConfigSchemaJson();
     expect(schema.rfind("{\"schemaVersion\":1", 0) == 0,
            "config_schema starts with schemaVersion 1");
-    expect(schema.find("\"package\":\"149_8\"") != std::string::npos,
-           "config_schema contains SDK package");
-    expect(schema.find("\"release\":149") != std::string::npos,
-           "config_schema contains SDK release");
+    expect(schema.find("\"daemonVersion\":\"g1-test-daemon-0.0.1\"") != std::string::npos,
+           "config_schema contains injected daemon version");
+    expect(schema.find("\"package\":\"g1-test-sdk-149-8\"") != std::string::npos,
+           "config_schema contains injected SDK package");
+    expect(schema.find("\"release\":9149") != std::string::npos,
+           "config_schema contains injected SDK release");
 
     const std::vector<std::string> canonicalKeys = {
         "THREAD_MODE", "CYCLE_TIME", "CYCLE_MIN_TIME", "MTU",
@@ -41,8 +57,10 @@ void testSchema() {
            "config_schema contains cycle-time range");
     expect(schema.find("microseconds") != std::string::npos,
            "config_schema contains units");
-    expect(schema.find("restartRequired") != std::string::npos,
-           "config_schema contains restart requirement");
+    expect(schema.find("\"restartRequired\":false") == std::string::npos,
+           "every config_schema parameter requires daemon restart");
+    expect(countOccurrences(schema, "\"restartRequired\":true") == canonicalKeys.size(),
+           "config_schema has restartRequired=true for every parameter");
 }
 
 void testOfflineStatusAndEscaping() {
@@ -52,6 +70,18 @@ void testOfflineStatusAndEscaping() {
 
     const DirettaStatusSnapshot offline = makeStartupStatus(config);
     const std::string offlineJson = buildConfigStatusJson(offline);
+    expect(offline.daemonVersion == kTestDaemonVersion,
+           "status snapshot carries injected daemon version");
+    expect(offline.sdkPackage == kTestSdkPackage,
+           "status snapshot carries injected SDK package");
+    expect(offline.sdkRelease == kTestSdkRelease,
+           "status snapshot carries injected SDK release");
+    expect(offlineJson.find("\"daemonVersion\":\"g1-test-daemon-0.0.1\"") != std::string::npos,
+           "config_status contains injected daemon version");
+    expect(offlineJson.find("\"package\":\"g1-test-sdk-149-8\"") != std::string::npos,
+           "config_status contains injected SDK package");
+    expect(offlineJson.find("\"release\":9149") != std::string::npos,
+           "config_status contains injected SDK release");
     expect(offlineJson.find("\"schemaVersion\":1") != std::string::npos,
            "offline config_status contains schema version");
     expect(offlineJson.find("\"online\":false") != std::string::npos,

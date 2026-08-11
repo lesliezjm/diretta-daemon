@@ -4,6 +4,7 @@
  */
 
 #include "DirettaRenderer.h"
+#include "DirettaBuildInfo.h"
 #include "DirettaSync.h"
 #include "LogLevel.h"
 #include "TimestampedLogger.h"
@@ -18,22 +19,8 @@
 #include <sched.h>
 #include <unistd.h>
 
-#define RENDERER_VERSION "3.0.4"
 #define RENDERER_BUILD_DATE __DATE__
 #define RENDERER_BUILD_TIME __TIME__
-
-#ifndef DIRETTA_SDK_PACKAGE_VERSION
-#define DIRETTA_SDK_PACKAGE_VERSION "unknown"
-#endif
-#ifndef DIRETTA_SDK_RELEASE_NO
-#define DIRETTA_SDK_RELEASE_NO 0
-#endif
-#ifndef DIRETTA_SDK_VARIANT
-#define DIRETTA_SDK_VARIANT "unknown"
-#endif
-#ifndef DIRETTA_SDK_NOLOG
-#define DIRETTA_SDK_NOLOG 0
-#endif
 
 std::unique_ptr<DirettaRenderer> g_renderer;
 std::atomic<bool> g_running{true};
@@ -150,7 +137,7 @@ static void printHelp(const char* program) {
 
 static void printVersion() {
     std::cout << "═══════════════════════════════════════════════════════\n"
-              << "  Diretta Host Daemon v" << RENDERER_VERSION << "\n"
+              << "  Diretta Host Daemon v" << DIRETTA_DAEMON_VERSION << "\n"
               << "═══════════════════════════════════════════════════════\n"
               << "Build: " << RENDERER_BUILD_DATE << " " << RENDERER_BUILD_TIME << "\n"
               << "SDK package: " << DIRETTA_SDK_PACKAGE_VERSION << "\n"
@@ -171,7 +158,7 @@ int main(int argc, char* argv[]) {
     signal(SIGUSR1, statsSignalHandler);
 
     std::cout << "═══════════════════════════════════════════════════════\n"
-              << "  Diretta Host Daemon v" << RENDERER_VERSION << "\n"
+              << "  Diretta Host Daemon v" << DIRETTA_DAEMON_VERSION << "\n"
               << "═══════════════════════════════════════════════════════\n"
               << std::endl;
 

@@ -113,13 +113,13 @@ const std::vector<SchemaEntry>& schemaEntries() {
          "SDK Sync thread mode bitmask", {}, nullptr},
         {"CYCLE_TIME", "integer_or_auto", "microseconds", true, 333, 100000, true,
          "Target cycle time; omission or auto keeps daemon format policy", {"auto"}, nullptr},
-        {"CYCLE_MIN_TIME", "integer", "microseconds", true, 0, 100000, false,
+        {"CYCLE_MIN_TIME", "integer", "microseconds", true, 0, 100000, true,
          "Minimum cycle time used by random transfer mode", {}, nullptr},
-        {"MTU", "integer_or_auto", "bytes", true, 0, 65535, false,
+        {"MTU", "integer_or_auto", "bytes", true, 0, 65535, true,
          "Sink MTU; zero selects measurement/fallback", {"auto"}, nullptr},
-        {"TRANSFER_MODE", "enum", "mode", false, 0, 0, false,
+        {"TRANSFER_MODE", "enum", "mode", false, 0, 0, true,
          "Canonical SDK-native transfer profile", {"auto", "fix", "var", "varmax", "fixauto", "varauto", "random"}, "FLEX_CYCLE"},
-        {"PCM_OUTPUT_MODE", "enum", "mode", false, 0, 0, false,
+        {"PCM_OUTPUT_MODE", "enum", "mode", false, 0, 0, true,
          "PCM sink bit-depth selection and conversion policy", {"auto", "force16", "force24", "force32", "prefer32"}, nullptr},
         {"TARGET_PROFILE_LIMIT", "integer", "microseconds", true, 0, 1000000, true,
          "Target ProfileMaker minimum cycle limit", {}, "TARGET_PROFILE_LIMIT_TIME"},
@@ -127,7 +127,7 @@ const std::vector<SchemaEntry>& schemaEntries() {
          "SDK information packet cycle", {}, nullptr},
         {"MS_MODE_REQUEST", "enum", "mode", false, 0, 0, true,
          "SDK multi-stream request; effective value is read-only", {"auto", "none", "ms1", "ms2", "ms3"}, nullptr},
-        {"TRANSFER_FRAGMENTS", "integer", "count", true, 1, 64, false,
+        {"TRANSFER_FRAGMENTS", "integer", "count", true, 1, 64, true,
          "Maximum simultaneous transfer fragments", {}, nullptr},
         {"CPU_AUDIO", "integer", "online CPU index or -1", false, 0, 0, true,
          "SDK main/occupied CPU; -1 leaves it unpinned", {"-1"}, nullptr},
@@ -305,13 +305,13 @@ std::string buildConfigSchemaJson() {
     writer.key("schemaVersion");
     writer.signedValue(1);
     writer.key("daemonVersion");
-    writer.stringValue("3.0.4");
+    writer.stringValue(DIRETTA_DAEMON_VERSION);
     writer.key("sdk");
     writer.beginObject();
     writer.key("package");
-    writer.stringValue("149_8");
+    writer.stringValue(DIRETTA_SDK_PACKAGE_VERSION);
     writer.key("release");
-    writer.signedValue(149);
+    writer.signedValue(DIRETTA_SDK_RELEASE_NO);
     writer.endObject();
     writer.key("parameters");
     writer.beginObject();
