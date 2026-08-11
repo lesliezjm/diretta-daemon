@@ -5,6 +5,13 @@
 #include <cstddef>
 #include <cstdint>
 
+static_assert(std::atomic<uint64_t>::is_always_lock_free,
+              "DirettaDiagnostics requires lock-free atomic<uint64_t>");
+static_assert(std::atomic<uint32_t>::is_always_lock_free,
+              "DirettaDiagnostics requires lock-free atomic<uint32_t>");
+static_assert(std::atomic<bool>::is_always_lock_free,
+              "DirettaDiagnostics requires lock-free atomic<bool>");
+
 struct DiagnosticCounters final {
     uint64_t sequence = 0;
     uint64_t streamCallbacks = 0;

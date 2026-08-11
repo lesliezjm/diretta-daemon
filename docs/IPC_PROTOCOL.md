@@ -5,7 +5,7 @@ JSON over Unix domain socket. Line-delimited messages (one JSON object per line,
 ## Connection Model
 
 - **Multiple connections** can connect simultaneously
-- **All connections** can send: `discover_targets`, `status`, `config_schema`, `config_status`, `device_settings`, `acquire_control`, `release_control`
+- **All connections** can send: `discover_targets`, `status`, `diagnostic_counters`, `config_schema`, `config_status`, `device_settings`, `acquire_control`, `release_control`
 - **Only one connection** at a time holds control (can send play/set_uri/queue_next/clear_next/play_now/pause/stop/seek/select_target)
 - **All connections** receive push notifications (state change, track change, position)
 
@@ -106,6 +106,34 @@ Transport states: `playing`, `paused`, `stopped`
 `status` also includes `configSchemaVersion: 1`. The complete requested/effective
 configuration is intentionally not embedded in this high-frequency response;
 use `config_status` when it is needed.
+
+---
+
+### `diagnostic_counters`
+
+Read-only diagnostic counters. This command is available to every connection
+and does not require the control role.
+
+**Request:**
+```json
+{"cmd":"diagnostic_counters"}
+```
+
+**Response schema:**
+```json
+{"ok":true,"diagnostic_counters":{"schemaVersion":1,"sequence":0,"streamCallbacks":0,"pushes":0,"underruns":0,"rebufferEntries":0,"reconnects":0,"sdkErrors":0,"bytesSent":0,"maxCallbackUs":0,"p50CallbackUs":0,"p95CallbackUs":0,"p99CallbackUs":0,"latencyUs":0,"bufferLevelPermille":0,"online":false}}
+```
+
+`sequence`, the counters, percentile values, and `latencyUs` are unsigned
+64-bit values. `bufferLevelPermille` is an unsigned 32-bit value in the range
+0 through 1000, and `online` is a boolean. `schemaVersion` is the protocol
+major version and is currently `1`.
+
+The server calls its configured diagnostic-counters provider for each read and
+serializes the supplied snapshot without resetting or otherwise mutating it.
+The IPC read itself does not advance `sequence`; freshness and sequence
+semantics belong to the provider. If no provider is configured, the server
+returns `{"ok":false,"error":"diagnostic_counters not available"}`.
 
 ---
 

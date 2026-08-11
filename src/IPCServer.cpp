@@ -37,6 +37,7 @@ static constexpr char CMD_PAUSE[] = "pause";
 static constexpr char CMD_STOP[] = "stop";
 static constexpr char CMD_SEEK[] = "seek";
 static constexpr char CMD_STATUS[] = "status";
+static constexpr char CMD_DIAGNOSTIC_COUNTERS[] = "diagnostic_counters";
 static constexpr char CMD_CONFIG_SCHEMA[] = "config_schema";
 static constexpr char CMD_CONFIG_STATUS[] = "config_status";
 static constexpr char CMD_SHUTDOWN[] = "shutdown";
@@ -321,6 +322,12 @@ void IPCServer::processLine(int fd, const std::string& line) {
     // Status command: available to all connections
     if (cmd == CMD_STATUS) {
         sendStatus(fd);
+        return;
+    }
+
+    // Diagnostic counters are read-only and available to every connection.
+    if (cmd == CMD_DIAGNOSTIC_COUNTERS) {
+        sendDiagnosticCounters(fd);
         return;
     }
 
@@ -629,6 +636,10 @@ void IPCServer::setCallbacks(const Callbacks& callbacks) {
     m_callbacks = callbacks;
 }
 
+void IPCServer::setDiagnosticCountersProvider(DiagnosticCountersProvider provider) {
+    m_diagnosticCountersProvider = std::move(provider);
+}
+
 //=============================================================================
 // Internal Helpers
 //=============================================================================
@@ -671,6 +682,17 @@ void IPCServer::sendStatus(int fd) {
     sendJson(fd, buildOkWithStatus(snapshot));
 }
 
+void IPCServer::sendDiagnosticCounters(int fd) {
+    if (!m_diagnosticCountersProvider) {
+        sendJson(fd, buildError("diagnostic_counters not available"));
+        return;
+    }
+
+    const DiagnosticCounters counters = m_diagnosticCountersProvider();
+    sendJson(fd, "{\"ok\":true,\"diagnostic_counters\":" +
+                     buildDiagnosticCountersJson(counters) + "}");
+}
+
 void IPCServer::sendConfigSchema(int fd) {
     sendJson(fd, "{\"ok\":true,\"config_schema\":" +
                      buildConfigSchemaJson() + "}");
@@ -707,6 +729,27 @@ std::string IPCServer::buildStatusJson(const StatusSnapshot& s) {
         s.dsdRate, s.bufferLevel, s.trackNumber,
         s.sinkOnline ? "true" : "false", s.sinkBitDepth);
     return buf;
+}
+
+std::string IPCServer::buildDiagnosticCountersJson(const DiagnosticCounters& counters) {
+    return std::string("{\"schemaVersion\":1,\"sequence\":")
+        + std::to_string(counters.sequence)
+        + ",\"streamCallbacks\":" + std::to_string(counters.streamCallbacks)
+        + ",\"pushes\":" + std::to_string(counters.pushes)
+        + ",\"underruns\":" + std::to_string(counters.underruns)
+        + ",\"rebufferEntries\":" + std::to_string(counters.rebufferEntries)
+        + ",\"reconnects\":" + std::to_string(counters.reconnects)
+        + ",\"sdkErrors\":" + std::to_string(counters.sdkErrors)
+        + ",\"bytesSent\":" + std::to_string(counters.bytesSent)
+        + ",\"maxCallbackUs\":" + std::to_string(counters.maxCallbackUs)
+        + ",\"p50CallbackUs\":" + std::to_string(counters.p50CallbackUs)
+        + ",\"p95CallbackUs\":" + std::to_string(counters.p95CallbackUs)
+        + ",\"p99CallbackUs\":" + std::to_string(counters.p99CallbackUs)
+        + ",\"latencyUs\":" + std::to_string(counters.latencyUs)
+        + ",\"bufferLevelPermille\":" +
+          std::to_string(counters.bufferLevelPermille)
+        + ",\"online\":" + (counters.online ? "true" : "false")
+        + "}";
 }
 
 std::string IPCServer::buildTargetsJson(const std::vector<TargetInfo>& targets) {

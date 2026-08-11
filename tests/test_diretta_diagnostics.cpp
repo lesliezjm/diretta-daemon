@@ -11,6 +11,12 @@
 
 namespace {
 
+static_assert(std::atomic<uint64_t>::is_always_lock_free,
+              "test build requires lock-free atomic<uint64_t>");
+static_assert(std::atomic<uint32_t>::is_always_lock_free,
+              "test build requires lock-free atomic<uint32_t>");
+static_assert(std::atomic<bool>::is_always_lock_free,
+              "test build requires lock-free atomic<bool>");
 static_assert(std::is_same<decltype(DiagnosticCounters::bufferLevelPermille), uint32_t>::value,
               "bufferLevelPermille is a uint32_t public field");
 

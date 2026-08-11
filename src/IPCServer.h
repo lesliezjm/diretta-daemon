@@ -12,6 +12,7 @@
 
 #include "DirettaStatus.h"
 #include "DirettaDeviceSettings.h"
+#include "DirettaDiagnostics.h"
 
 #include <string>
 #include <vector>
@@ -100,6 +101,7 @@ public:
     };
 
     using StatusProvider = std::function<StatusSnapshot()>;
+    using DiagnosticCountersProvider = std::function<DiagnosticCounters()>;
 
     //=========================================================================
     // Lifecycle
@@ -136,6 +138,7 @@ public:
     void notifySeekComplete(double position, bool ok);
 
     void setCallbacks(const Callbacks& callbacks);
+    void setDiagnosticCountersProvider(DiagnosticCountersProvider provider);
 
 private:
     //=========================================================================
@@ -160,6 +163,7 @@ private:
     void broadcast(const std::string& json);
     void broadcastBestEffort(const std::string& json);
     void sendStatus(int fd);
+    void sendDiagnosticCounters(int fd);
     void sendConfigSchema(int fd);
     void sendConfigStatus(int fd);
 
@@ -168,6 +172,7 @@ private:
     //=========================================================================
 
     static std::string buildStatusJson(const StatusSnapshot& s);
+    static std::string buildDiagnosticCountersJson(const DiagnosticCounters& counters);
     static std::string buildOk();
     static std::string buildOkWithStatus(const StatusSnapshot& s);
     static std::string buildError(const std::string& message);
@@ -192,6 +197,7 @@ private:
     std::thread m_thread;
 
     StatusProvider m_statusProvider;
+    DiagnosticCountersProvider m_diagnosticCountersProvider;
     Callbacks m_callbacks;
 
     std::mutex m_mutex;  // Protects m_connections and m_controlFd
