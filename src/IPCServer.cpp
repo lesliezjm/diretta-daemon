@@ -19,6 +19,7 @@
 #include <sstream>
 #include <cstdio>
 #include <algorithm>
+#include <cmath>
 
 //=============================================================================
 // Constants
@@ -38,6 +39,8 @@ static constexpr char CMD_STOP[] = "stop";
 static constexpr char CMD_SEEK[] = "seek";
 static constexpr char CMD_STATUS[] = "status";
 static constexpr char CMD_DIAGNOSTIC_COUNTERS[] = "diagnostic_counters";
+static constexpr char CMD_DIAGNOSTIC_START[] = "diagnostic_start";
+static constexpr char CMD_DIAGNOSTIC_STOP[] = "diagnostic_stop";
 static constexpr char CMD_CONFIG_SCHEMA[] = "config_schema";
 static constexpr char CMD_CONFIG_STATUS[] = "config_status";
 static constexpr char CMD_SHUTDOWN[] = "shutdown";
@@ -414,6 +417,13 @@ void IPCServer::processLine(int fd, const std::string& line) {
     }
 
     // Dispatch control commands
+    if (m_maintenanceProvider && m_maintenanceProvider() &&
+        cmd != CMD_DIAGNOSTIC_STOP && cmd != CMD_SHUTDOWN) {
+        sendJson(fd, buildErrorWithCode("maintenance_active",
+                                       "diagnostic maintenance is active"));
+        return;
+    }
+
     if (cmd == CMD_PLAY) {
         std::string path = jsonGetString(line, "path");
         std::string metadata = jsonGetString(line, "metadata");
@@ -584,9 +594,65 @@ void IPCServer::processLine(int fd, const std::string& line) {
 
         sendJson(fd, buildDeviceSettingsApplyJson(m_callbacks.onApplyDeviceSettings(
                            request.scope, request.baselineHash, request.changes)));
+    } else if (cmd == CMD_DIAGNOSTIC_START) {
+        if (!m_callbacks.onDiagnosticStart) {
+            sendJson(fd, buildErrorWithCode("diagnostic_unavailable",
+                                           "diagnostic start is not available"));
+            return;
+        }
+        DiagnosticFormat format;
+        format.format = jsonGetString(line, "format");
+        const double sampleRate = jsonGetNumber(line, "sample_rate", -1.0);
+        const double bitDepth = jsonGetNumber(line, "bit_depth", -1.0);
+        const double channels = jsonGetNumber(line, "channels", -1.0);
+        const bool integral = std::floor(sampleRate) == sampleRate &&
+                              std::floor(bitDepth) == bitDepth &&
+                              std::floor(channels) == channels;
+        if ((format.format != "pcm" && format.format != "dsd") || !integral ||
+            sampleRate <= 0 || sampleRate > 50000000 ||
+            channels <= 0 || channels > 8 ||
+            (format.format == "pcm" &&
+             bitDepth != 16 && bitDepth != 24 && bitDepth != 32) ||
+            (format.format == "dsd" && bitDepth != 1)) {
+            sendJson(fd, buildErrorWithCode("invalid_request",
+                                           "invalid diagnostic format"));
+            return;
+        }
+        format.sampleRate = static_cast<uint32_t>(sampleRate);
+        format.bitDepth = static_cast<uint32_t>(bitDepth);
+        format.channels = static_cast<uint32_t>(channels);
+        sendJson(fd, buildDiagnosticCommandJson(
+                         m_callbacks.onDiagnosticStart(format), true, &format));
+    } else if (cmd == CMD_DIAGNOSTIC_STOP) {
+        if (!m_callbacks.onDiagnosticStop) {
+            sendJson(fd, buildErrorWithCode("diagnostic_unavailable",
+                                           "diagnostic stop is not available"));
+            return;
+        }
+        sendJson(fd, buildDiagnosticCommandJson(m_callbacks.onDiagnosticStop(), false));
     } else {
         sendJson(fd, buildError("unknown command: " + cmd));
     }
+}
+
+std::string IPCServer::buildDiagnosticCommandJson(const DiagnosticSessionResult& result,
+                                                  bool active,
+                                                  const DiagnosticFormat* format) {
+    if (!result.ok) {
+        return buildErrorWithCode(result.errorCode.empty() ? "diagnostic_failed" : result.errorCode,
+                                  result.error.empty() ? "diagnostic command failed" : result.error);
+    }
+    std::ostringstream json;
+    json << "{\"ok\":true,\"diagnostic\":{\"active\":"
+         << (active ? "true" : "false");
+    if (active && format) {
+        json << ",\"format\":\"" << format->format
+             << "\",\"sampleRate\":" << format->sampleRate
+             << ",\"bitDepth\":" << format->bitDepth
+             << ",\"channels\":" << format->channels;
+    }
+    json << "}}";
+    return json.str();
 }
 
 //=============================================================================
@@ -638,6 +704,10 @@ void IPCServer::setCallbacks(const Callbacks& callbacks) {
 
 void IPCServer::setDiagnosticCountersProvider(DiagnosticCountersProvider provider) {
     m_diagnosticCountersProvider = std::move(provider);
+}
+
+void IPCServer::setMaintenanceProvider(MaintenanceProvider provider) {
+    m_maintenanceProvider = std::move(provider);
 }
 
 //=============================================================================

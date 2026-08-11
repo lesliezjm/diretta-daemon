@@ -154,10 +154,83 @@ void testReadOnlyDiagnosticCountersWithoutControl() {
     server.stop();
 }
 
+void testDiagnosticSessionCommandsRequireControlAndValidatePayload() {
+    const std::string socketPath = "/tmp/diretta-g4-diagnostic-session-ipc-test.sock";
+    unlink(socketPath.c_str());
+
+    IPCServer server;
+    IPCServer::Callbacks callbacks;
+    DiagnosticFormat captured;
+    int starts = 0;
+    int stops = 0;
+    bool maintenance = false;
+    callbacks.onDiagnosticStart = [&](const DiagnosticFormat& format) {
+        ++starts;
+        captured = format;
+        maintenance = true;
+        return DiagnosticSessionResult{true, {}, {}};
+    };
+    callbacks.onDiagnosticStop = [&]() {
+        ++stops;
+        maintenance = false;
+        return DiagnosticSessionResult{true, {}, {}};
+    };
+    server.setCallbacks(callbacks);
+    server.setMaintenanceProvider([&]() { return maintenance; });
+    expect(server.start(socketPath, []() {
+        IPCServer::StatusSnapshot status;
+        status.transport = "stopped";
+        return status;
+    }), "diagnostic session IPC server starts");
+
+    const int client = connectClient(socketPath);
+    expect(client >= 0, "diagnostic session client connects");
+    if (client < 0) {
+        server.stop();
+        return;
+    }
+
+    expect(sendLine(client, R"({"cmd":"diagnostic_start","format":"pcm","sample_rate":192000,"bit_depth":24,"channels":2})"),
+           "diagnostic start is sent without control");
+    expect(readLine(client).find("not a control connection") != std::string::npos,
+           "diagnostic start requires control");
+
+    expect(sendLine(client, R"({"cmd":"acquire_control"})"), "control request is sent");
+    expect(readLine(client) == R"({"ok":true})", "control is acquired");
+
+    expect(sendLine(client, R"({"cmd":"diagnostic_start","format":"pcm","sample_rate":0,"bit_depth":16,"channels":2})"),
+           "invalid diagnostic start is sent");
+    expect(readLine(client).find(R"("errorCode":"invalid_request")") != std::string::npos,
+           "invalid diagnostic format fails before callback");
+    expect(starts == 0, "invalid request does not call diagnostic start");
+
+    expect(sendLine(client, R"({"cmd":"diagnostic_start","format":"pcm","sample_rate":192000,"bit_depth":24,"channels":2})"),
+           "valid diagnostic start is sent");
+    expect(readLine(client) == R"({"ok":true,"diagnostic":{"active":true,"format":"pcm","sampleRate":192000,"bitDepth":24,"channels":2}})",
+           "valid diagnostic start returns canonical format");
+    expect(starts == 1 && captured.format == "pcm" && captured.sampleRate == 192000 &&
+               captured.bitDepth == 24 && captured.channels == 2,
+           "diagnostic start callback receives the exact request");
+
+    expect(sendLine(client, R"({"cmd":"play","path":"/music/forbidden.flac"})"),
+           "normal playback is attempted during maintenance");
+    expect(readLine(client).find(R"("errorCode":"maintenance_active")") != std::string::npos,
+           "normal playback is rejected while diagnostics are active");
+
+    expect(sendLine(client, R"({"cmd":"diagnostic_stop"})"), "diagnostic stop is sent");
+    expect(readLine(client) == R"({"ok":true,"diagnostic":{"active":false}})",
+           "diagnostic stop returns inactive state");
+    expect(stops == 1, "diagnostic stop callback is called once");
+
+    close(client);
+    server.stop();
+}
+
 }  // namespace
 
 int main() {
     testReadOnlyDiagnosticCountersWithoutControl();
+    testDiagnosticSessionCommandsRequireControlAndValidatePayload();
 
     if (failures != 0) {
         std::cerr << failures << " test assertion(s) failed\n";

@@ -13,6 +13,7 @@
 #include "DirettaStatus.h"
 #include "DirettaDeviceSettings.h"
 #include "DirettaDiagnostics.h"
+#include "DirettaDiagnosticSession.h"
 
 #include <string>
 #include <vector>
@@ -46,6 +47,9 @@ public:
     using ApplyDeviceSettingsCallback = std::function<DeviceSettingsApplyResult(
         DeviceSettingScope scope, const std::string& baselineHash,
         const std::vector<DeviceSettingChange>& changes)>;
+    using DiagnosticStartCallback =
+        std::function<DiagnosticSessionResult(const DiagnosticFormat& format)>;
+    using DiagnosticStopCallback = std::function<DiagnosticSessionResult()>;
 
     struct TargetInfo {
         int index;
@@ -76,6 +80,8 @@ public:
         DiscoverTargetsCallback onDiscoverTargets;
         ReadDeviceSettingsCallback onReadDeviceSettings;
         ApplyDeviceSettingsCallback onApplyDeviceSettings;
+        DiagnosticStartCallback onDiagnosticStart;
+        DiagnosticStopCallback onDiagnosticStop;
     };
 
     //=========================================================================
@@ -102,6 +108,7 @@ public:
 
     using StatusProvider = std::function<StatusSnapshot()>;
     using DiagnosticCountersProvider = std::function<DiagnosticCounters()>;
+    using MaintenanceProvider = std::function<bool()>;
 
     //=========================================================================
     // Lifecycle
@@ -139,6 +146,7 @@ public:
 
     void setCallbacks(const Callbacks& callbacks);
     void setDiagnosticCountersProvider(DiagnosticCountersProvider provider);
+    void setMaintenanceProvider(MaintenanceProvider provider);
 
 private:
     //=========================================================================
@@ -178,6 +186,9 @@ private:
     static std::string buildError(const std::string& message);
     static std::string buildErrorWithCode(const std::string& code,
                                           const std::string& message);
+    static std::string buildDiagnosticCommandJson(const DiagnosticSessionResult& result,
+                                                  bool active,
+                                                  const DiagnosticFormat* format = nullptr);
     static std::string buildEvent(const std::string& eventName, const std::string& fields);
     static std::string buildTargetsJson(const std::vector<TargetInfo>& targets);
 
@@ -198,6 +209,7 @@ private:
 
     StatusProvider m_statusProvider;
     DiagnosticCountersProvider m_diagnosticCountersProvider;
+    MaintenanceProvider m_maintenanceProvider;
     Callbacks m_callbacks;
 
     std::mutex m_mutex;  // Protects m_connections and m_controlFd

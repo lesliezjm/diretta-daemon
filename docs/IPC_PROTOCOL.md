@@ -6,7 +6,7 @@ JSON over Unix domain socket. Line-delimited messages (one JSON object per line,
 
 - **Multiple connections** can connect simultaneously
 - **All connections** can send: `discover_targets`, `status`, `diagnostic_counters`, `config_schema`, `config_status`, `device_settings`, `acquire_control`, `release_control`
-- **Only one connection** at a time holds control (can send play/set_uri/queue_next/clear_next/play_now/pause/stop/seek/select_target)
+- **Only one connection** at a time holds control (can send play/set_uri/queue_next/clear_next/play_now/pause/stop/seek/select_target/diagnostic_start/diagnostic_stop)
 - **All connections** receive push notifications (state change, track change, position)
 
 ## Socket Path
@@ -157,6 +157,30 @@ invocations, so each failed attempt is counted once and no enclosing failure
 return adds a duplicate. Local validation and expected unsupported-input
 results—including invalid PCM depth, unsupported forced PCM mode, and no
 supported PCM/DSD format—are not counted.
+
+---
+
+### `diagnostic_start` / `diagnostic_stop`
+
+These control-only commands run synthetic silence through the normal SDK open,
+format negotiation, ring-buffer and send path. Normal playback must already be
+stopped and a Target selected.
+
+```json
+{"cmd":"diagnostic_start","format":"pcm","sample_rate":192000,"bit_depth":24,"channels":2}
+```
+
+PCM accepts 16, 24, or 32-bit input. DSD uses `format:"dsd"`,
+`bit_depth:1`, and the established `0x69` source-silence byte. Unsupported
+Target formats fail closed. While a session is active, normal playback
+commands return `maintenance_active`.
+
+```json
+{"cmd":"diagnostic_stop"}
+```
+
+Stop is idempotent, drains the diagnostic producer, and releases the active
+stream without changing the persistent daemon configuration.
 
 ---
 

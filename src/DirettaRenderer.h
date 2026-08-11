@@ -22,6 +22,7 @@
 // Forward declarations
 class AudioEngine;
 class DirettaSync;
+class DirettaDiagnosticSession;
 struct AudioFormat;
 
 #include "IPCServer.h"
@@ -78,6 +79,7 @@ private:
     std::unique_ptr<IPCServer> m_ipc;
     std::unique_ptr<AudioEngine> m_audioEngine;
     std::unique_ptr<DirettaSync> m_direttaSync;
+    std::unique_ptr<DirettaDiagnosticSession> m_diagnosticSession;
 
     // Threads
     std::thread m_audioThread;
