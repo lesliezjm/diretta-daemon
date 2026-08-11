@@ -1,0 +1,346 @@
+#include "DirettaConfig.h"
+
+#include <charconv>
+#include <cerrno>
+#include <initializer_list>
+#include <limits>
+#include <set>
+#include <sstream>
+#include <string_view>
+#include <type_traits>
+#include <unistd.h>
+
+namespace {
+
+std::size_t resolveOnlineCpuCount(std::size_t requested) {
+    if (requested != 0) return requested;
+    const long count = sysconf(_SC_NPROCESSORS_ONLN);
+    return count > 0 ? static_cast<std::size_t>(count) : 1;
+}
+
+void addError(ParseResult& result, const std::string& message) {
+    result.errors.push_back(message);
+}
+
+void addError(CommandLineResult& result, const std::string& message) {
+    result.errors.push_back(message);
+}
+
+template <typename Integer>
+bool parseInteger(const std::string& text, Integer& value) {
+    if (text.empty()) return false;
+    if constexpr (std::is_unsigned_v<Integer>) {
+        if (text.front() == '-') return false;
+    }
+
+    Integer parsed{};
+    const char* first = text.data();
+    const char* last = text.data() + text.size();
+    const auto converted = std::from_chars(first, last, parsed, 10);
+    if (converted.ec != std::errc() || converted.ptr != last) return false;
+    value = parsed;
+    return true;
+}
+
+bool parseBoundedUnsigned(const std::map<std::string, std::string>& values,
+                          const char* key, unsigned int min, unsigned int max,
+                          unsigned int& destination, ParseResult& result) {
+    const auto it = values.find(key);
+    if (it == values.end()) return true;
+
+    unsigned int parsed = 0;
+    if (!parseInteger(it->second, parsed) || parsed < min || parsed > max) {
+        addError(result, std::string(key) + " must be an integer in [" +
+                           std::to_string(min) + "," + std::to_string(max) + "]");
+        return false;
+    }
+    destination = parsed;
+    return true;
+}
+
+bool parseBoundedSigned(const std::map<std::string, std::string>& values,
+                        const char* key, int min, int max, int& destination,
+                        ParseResult& result) {
+    const auto it = values.find(key);
+    if (it == values.end()) return true;
+
+    int parsed = 0;
+    if (!parseInteger(it->second, parsed) || parsed < min || parsed > max) {
+        addError(result, std::string(key) + " must be an integer in [" +
+                           std::to_string(min) + "," + std::to_string(max) + "]");
+        return false;
+    }
+    destination = parsed;
+    return true;
+}
+
+bool parseCpu(const std::map<std::string, std::string>& values,
+              const char* key, int& destination, std::size_t onlineCpuCount,
+              ParseResult& result) {
+    const auto it = values.find(key);
+    if (it == values.end()) return true;
+
+    int parsed = 0;
+    const int maxCpu = onlineCpuCount > 0
+        ? static_cast<int>(onlineCpuCount - 1)
+        : -1;
+    if (!parseInteger(it->second, parsed) ||
+        (parsed != -1 && (parsed < 0 || parsed > maxCpu))) {
+        addError(result, std::string(key) + " must be -1 or an online CPU in [0," +
+                           std::to_string(maxCpu) + "]");
+        return false;
+    }
+    destination = parsed;
+    return true;
+}
+
+bool parseTransferModeValue(const std::string& value, TransferMode& destination) {
+    if (value == "auto") destination = TransferMode::AUTO;
+    else if (value == "fix") destination = TransferMode::FIX;
+    else if (value == "var") destination = TransferMode::VAR;
+    else if (value == "varmax") destination = TransferMode::VAR_MAX;
+    else if (value == "fixauto") destination = TransferMode::FIX_AUTO;
+    else if (value == "varauto") destination = TransferMode::VAR_AUTO;
+    else if (value == "random") destination = TransferMode::RANDOM;
+    else return false;
+    return true;
+}
+
+bool parseLegacyFlexCycle(const std::string& value, TransferMode& destination) {
+    if (value == "disable") destination = TransferMode::FIX;
+    else if (value == "enable") destination = TransferMode::VAR;
+    else if (value == "max") destination = TransferMode::VAR_MAX;
+    else if (value == "random") destination = TransferMode::RANDOM;
+    else if (value == "auto") destination = TransferMode::AUTO;
+    else if (value == "fix") destination = TransferMode::FIX;
+    else if (value == "var") destination = TransferMode::VAR;
+    else if (value == "varmax") destination = TransferMode::VAR_MAX;
+    else if (value == "fixauto") destination = TransferMode::FIX_AUTO;
+    else if (value == "varauto") destination = TransferMode::VAR_AUTO;
+    else return false;
+    return true;
+}
+
+bool parsePcmModeValue(const std::string& value, PcmOutputMode& destination) {
+    if (value == "auto") destination = PcmOutputMode::AUTO;
+    else if (value == "force16") destination = PcmOutputMode::FORCE_16;
+    else if (value == "force24") destination = PcmOutputMode::FORCE_24;
+    else if (value == "force32") destination = PcmOutputMode::FORCE_32;
+    else if (value == "prefer32") destination = PcmOutputMode::PREFER_32;
+    else return false;
+    return true;
+}
+
+bool parseMsModeValue(const std::string& value, MsModeRequest& destination) {
+    if (value == "auto") destination = MsModeRequest::AUTO;
+    else if (value == "none") destination = MsModeRequest::NONE;
+    else if (value == "ms1") destination = MsModeRequest::MS1;
+    else if (value == "ms2") destination = MsModeRequest::MS2;
+    else if (value == "ms3") destination = MsModeRequest::MS3;
+    else return false;
+    return true;
+}
+
+bool hasAny(const std::map<std::string, std::string>& values,
+           std::initializer_list<const char*> keys) {
+    for (const char* key : keys) {
+        if (values.find(key) != values.end()) return true;
+    }
+    return false;
+}
+
+const std::string* findFirst(const std::map<std::string, std::string>& values,
+                             std::initializer_list<const char*> keys) {
+    for (const char* key : keys) {
+        const auto it = values.find(key);
+        if (it != values.end()) return &it->second;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+std::string transferModeName(TransferMode mode) {
+    switch (mode) {
+        case TransferMode::AUTO: return "auto";
+        case TransferMode::FIX: return "fix";
+        case TransferMode::VAR: return "var";
+        case TransferMode::VAR_MAX: return "varmax";
+        case TransferMode::FIX_AUTO: return "fixauto";
+        case TransferMode::VAR_AUTO: return "varauto";
+        case TransferMode::RANDOM: return "random";
+    }
+    return "auto";
+}
+
+std::string pcmOutputModeName(PcmOutputMode mode) {
+    switch (mode) {
+        case PcmOutputMode::AUTO: return "auto";
+        case PcmOutputMode::FORCE_16: return "force16";
+        case PcmOutputMode::FORCE_24: return "force24";
+        case PcmOutputMode::FORCE_32: return "force32";
+        case PcmOutputMode::PREFER_32: return "prefer32";
+    }
+    return "auto";
+}
+
+std::string msModeRequestName(MsModeRequest mode) {
+    switch (mode) {
+        case MsModeRequest::AUTO: return "auto";
+        case MsModeRequest::NONE: return "none";
+        case MsModeRequest::MS1: return "ms1";
+        case MsModeRequest::MS2: return "ms2";
+        case MsModeRequest::MS3: return "ms3";
+    }
+    return "auto";
+}
+
+std::string configValueSourceName(ConfigValueSource::Value source) {
+    switch (source) {
+        case ConfigValueSource::DAEMON_DEFAULT: return "daemon_default";
+        case ConfigValueSource::KERNEL_PROFILE: return "kernel_profile";
+        case ConfigValueSource::OVERRIDE: return "override";
+        case ConfigValueSource::DIAGNOSTIC_CANDIDATE: return "diagnostic_candidate";
+        case ConfigValueSource::SDK_TARGET: return "sdk_target";
+    }
+    return "daemon_default";
+}
+
+std::string jsonEscape(const std::string& value) {
+    std::string escaped;
+    escaped.reserve(value.size());
+    static constexpr char hex[] = "0123456789abcdef";
+    for (unsigned char ch : value) {
+        switch (ch) {
+            case '"': escaped += "\\\""; break;
+            case '\\': escaped += "\\\\"; break;
+            case '\b': escaped += "\\b"; break;
+            case '\f': escaped += "\\f"; break;
+            case '\n': escaped += "\\n"; break;
+            case '\r': escaped += "\\r"; break;
+            case '\t': escaped += "\\t"; break;
+            default:
+                if (ch < 0x20) {
+                    escaped += "\\u000";
+                    escaped.push_back(hex[ch & 0x0f]);
+                } else {
+                    escaped.push_back(static_cast<char>(ch));
+                }
+                break;
+        }
+    }
+    return escaped;
+}
+
+ParseResult parseConfig(const std::map<std::string, std::string>& overrides,
+                        std::size_t onlineCpuCount) {
+    ParseResult result;
+    const std::size_t cpuCount = resolveOnlineCpuCount(onlineCpuCount);
+
+    static const std::set<std::string> supportedKeys = {
+        "THREAD_MODE", "CYCLE_TIME", "CYCLE_MIN_TIME", "INFO_CYCLE", "MTU",
+        "TRANSFER_MODE", "TRANSFER_FRAGMENTS", "PCM_OUTPUT_MODE",
+        "TARGET_PROFILE_LIMIT", "TARGET_PROFILE_LIMIT_TIME", "MS_MODE_REQUEST",
+        "CPU_AUDIO", "CPU_OTHER", "CPU_OTHER_RANGE",
+        "RENDERER_NAME", "FLEX_CYCLE",
+    };
+    for (const auto& [key, value] : overrides) {
+        (void)value;
+        if (supportedKeys.find(key) == supportedKeys.end()) {
+            addError(result, "unknown configuration key: " + key);
+        }
+    }
+
+    parseBoundedSigned(overrides, "THREAD_MODE", 0, 65535, result.config.threadMode, result);
+
+    const auto cycleIt = overrides.find("CYCLE_TIME");
+    if (cycleIt != overrides.end()) {
+        unsigned int cycle = 0;
+        if (!parseInteger(cycleIt->second, cycle) || cycle < 333 || cycle > 100000) {
+            addError(result, "CYCLE_TIME must be an integer in [333,100000]");
+        } else {
+            result.config.cycleTimeUs = cycle;
+            result.config.cycleTimeAuto = false;
+        }
+    }
+
+    parseBoundedUnsigned(overrides, "CYCLE_MIN_TIME", 0, 100000,
+                         result.config.cycleMinTimeUs, result);
+    parseBoundedUnsigned(overrides, "INFO_CYCLE", 1000, 10000000,
+                         result.config.infoCycleUs, result);
+
+    const auto mtuIt = overrides.find("MTU");
+    if (mtuIt != overrides.end()) {
+        unsigned int mtu = 0;
+        if (!parseInteger(mtuIt->second, mtu) || (mtu != 0 && (mtu < 576 || mtu > 65535))) {
+            addError(result, "MTU must be 0 or an integer in [576,65535]");
+        } else {
+            result.config.mtu = mtu;
+        }
+    }
+
+    const bool hasTransfer = overrides.find("TRANSFER_MODE") != overrides.end();
+    const bool hasFlexCycle = overrides.find("FLEX_CYCLE") != overrides.end();
+    if (hasTransfer && hasFlexCycle) {
+        addError(result, "TRANSFER_MODE and FLEX_CYCLE cannot both be specified");
+    } else if (hasTransfer || hasFlexCycle) {
+        const char* key = hasTransfer ? "TRANSFER_MODE" : "FLEX_CYCLE";
+        const std::string& value = overrides.at(key);
+        const bool parsed = hasTransfer
+            ? parseTransferModeValue(value, result.config.transferMode)
+            : parseLegacyFlexCycle(value, result.config.transferMode);
+        if (!parsed) {
+            addError(result, std::string(key) + " has an unknown value: " + value);
+        }
+    }
+
+    parseBoundedSigned(overrides, "TRANSFER_FRAGMENTS", 1, 64,
+                       result.config.transferFragmentCount, result);
+
+    const auto pcmIt = overrides.find("PCM_OUTPUT_MODE");
+    if (pcmIt != overrides.end() && !parsePcmModeValue(pcmIt->second, result.config.pcmOutputMode)) {
+        addError(result, "PCM_OUTPUT_MODE has an unknown value: " + pcmIt->second);
+    }
+
+    const bool hasProfileLimit = hasAny(overrides, {"TARGET_PROFILE_LIMIT", "TARGET_PROFILE_LIMIT_TIME"});
+    if (overrides.find("TARGET_PROFILE_LIMIT") != overrides.end() &&
+        overrides.find("TARGET_PROFILE_LIMIT_TIME") != overrides.end()) {
+        addError(result, "TARGET_PROFILE_LIMIT and TARGET_PROFILE_LIMIT_TIME cannot both be specified");
+    } else if (hasProfileLimit) {
+        const std::string* value = findFirst(overrides, {"TARGET_PROFILE_LIMIT", "TARGET_PROFILE_LIMIT_TIME"});
+        unsigned int limit = 0;
+        if (!value || !parseInteger(*value, limit) || limit > 1000000) {
+            addError(result, "TARGET_PROFILE_LIMIT must be an integer in [0,1000000]");
+        } else {
+            result.config.targetProfileLimitTimeUs = limit;
+        }
+    }
+
+    const auto msModeIt = overrides.find("MS_MODE_REQUEST");
+    if (msModeIt != overrides.end() && !parseMsModeValue(msModeIt->second, result.config.msModeRequest)) {
+        addError(result, "MS_MODE_REQUEST has an unknown value: " + msModeIt->second);
+    }
+
+    parseCpu(overrides, "CPU_AUDIO", result.config.cpuAudio, cpuCount, result);
+    parseCpu(overrides, "CPU_OTHER", result.config.cpuOther, cpuCount, result);
+    parseBoundedSigned(overrides, "CPU_OTHER_RANGE", 0,
+                       static_cast<int>(cpuCount), result.config.cpuOtherRange, result);
+
+    const auto rendererIt = overrides.find("RENDERER_NAME");
+    if (rendererIt != overrides.end()) {
+        if (rendererIt->second.empty()) {
+            addError(result, "RENDERER_NAME must not be empty");
+        } else {
+            result.config.rendererName = rendererIt->second;
+        }
+    }
+
+    if (result.config.transferMode == TransferMode::RANDOM &&
+        result.config.cycleMinTimeUs != 0 &&
+        result.config.cycleMinTimeUs > result.config.cycleTimeUs) {
+        addError(result, "CYCLE_MIN_TIME must be zero or no greater than CYCLE_TIME for random mode");
+    }
+
+    result.ok = result.errors.empty();
+    return result;
+}
