@@ -10,6 +10,7 @@
 #include "DirettaSync.h"
 #include "IPCServer.h"
 #include "AudioEngine.h"
+#include "DirettaDiagnosticSession.h"
 #include <chrono>
 #include <ctime>
 #include <iomanip>
@@ -395,6 +396,35 @@ bool DirettaRenderer::start(std::atomic<bool>* stopSignal) {
         // Create AudioEngine
         m_audioEngine = std::make_unique<AudioEngine>();
 
+        m_diagnosticSession = std::make_unique<DirettaDiagnosticSession>(
+            DirettaDiagnosticSession::Transport{
+                [this]() {
+                    return m_audioEngine &&
+                           m_audioEngine->getState() != AudioEngine::State::STOPPED;
+                },
+                [this](const DiagnosticFormat& request) {
+                    if (!m_direttaSync || !m_direttaSync->isEnabled()) return false;
+                    AudioFormat format(request.sampleRate, request.bitDepth, request.channels);
+                    format.isDSD = request.format == "dsd";
+                    if (format.isDSD) {
+                        format.bitDepth = 1;
+                        format.dsdFormat = AudioFormat::DSDFormat::DSF;
+                    }
+                    return m_direttaSync->open(format);
+                },
+                [this](const uint8_t* data, size_t, size_t samples) {
+                    return m_direttaSync ? m_direttaSync->sendAudio(data, samples) : 0U;
+                },
+                [this]() {
+                    if (m_direttaSync && m_direttaSync->isPlaying()) {
+                        m_direttaSync->stopPlayback(false);
+                    }
+                }
+            });
+        m_ipc->setMaintenanceProvider([this]() {
+            return m_diagnosticSession && m_diagnosticSession->active();
+        });
+
         //=====================================================================
         // Audio Callback (PRESERVED EXACTLY)
         //=====================================================================
@@ -674,6 +704,23 @@ bool DirettaRenderer::start(std::atomic<bool>* stopSignal) {
 
         IPCServer::Callbacks ipcCallbacks;
 
+        ipcCallbacks.onDiagnosticStart = [this](const DiagnosticFormat& format) {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (!m_diagnosticSession) {
+                return DiagnosticSessionResult{false, "diagnostic_unavailable",
+                                               "diagnostic session is unavailable"};
+            }
+            return m_diagnosticSession->start(format);
+        };
+
+        ipcCallbacks.onDiagnosticStop = [this]() {
+            if (!m_diagnosticSession) {
+                return DiagnosticSessionResult{true, {}, {}};
+            }
+            m_diagnosticSession->stop();
+            return DiagnosticSessionResult{true, {}, {}};
+        };
+
         ipcCallbacks.onReadDeviceSettings = [this](DeviceSettingScope scope, bool defaults) {
             std::lock_guard<std::mutex> lock(m_mutex);
             if (!m_direttaSync) {
@@ -937,6 +984,10 @@ void DirettaRenderer::stop() {
 
     if (m_audioEngine) {
         m_audioEngine->stop();
+    }
+
+    if (m_diagnosticSession) {
+        m_diagnosticSession->stop();
     }
 
     if (m_direttaSync) {

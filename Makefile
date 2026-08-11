@@ -159,7 +159,7 @@ $(info )
 
 # The standalone diagnostics test has no SDK or daemon dependencies. Keep its
 # host-only build usable on development machines without the SDK installed.
-DIAGNOSTICS_ONLY_TEST := $(filter bin/test_diretta_diagnostics bin/test_ipc_diagnostics,$(MAKECMDGOALS))
+DIAGNOSTICS_ONLY_TEST := $(filter bin/test_diretta_diagnostics bin/test_ipc_diagnostics bin/test_diretta_diagnostic_session,$(MAKECMDGOALS))
 ifeq ($(DIAGNOSTICS_ONLY_TEST),)
 
 # Phase 1 is intentionally a build-time baseline only.  No SDK 149 runtime
@@ -465,6 +465,7 @@ SOURCES = \
     $(SRCDIR)/AudioEngine.cpp \
     $(SRCDIR)/DirettaSync.cpp \
     $(SRCDIR)/DirettaDiagnostics.cpp \
+    $(SRCDIR)/DirettaDiagnosticSession.cpp \
     $(SRCDIR)/IPCServer.cpp
 
 # C sources (AVX optimized memcpy - x86 with AVX2 only)
@@ -631,9 +632,13 @@ bin/test_diretta_sync_diagnostics: tests/test_diretta_sync_diagnostics.cpp src/D
 	@echo "Building SDK DirettaSync diagnostics tests..."
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -DDIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS tests/test_diretta_sync_diagnostics.cpp src/DirettaSync.cpp src/DirettaDiagnostics.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp $(LDFLAGS) $(LIBS) -o $@
 
-bin/test_diretta_renderer_diagnostics: tests/test_diretta_renderer_diagnostics.cpp src/DirettaRenderer.cpp src/DirettaRenderer.h src/AudioEngine.cpp src/AudioEngine.h src/DirettaSync.cpp src/DirettaSync.h src/DirettaDiagnostics.cpp src/DirettaDiagnostics.h src/IPCServer.cpp src/IPCServer.h src/DirettaDeviceSettings.cpp src/DirettaDeviceSettings.h src/DirettaStatus.cpp src/DirettaStatus.h src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
+bin/test_diretta_renderer_diagnostics: tests/test_diretta_renderer_diagnostics.cpp src/DirettaRenderer.cpp src/DirettaRenderer.h src/AudioEngine.cpp src/AudioEngine.h src/DirettaSync.cpp src/DirettaSync.h src/DirettaDiagnostics.cpp src/DirettaDiagnostics.h src/DirettaDiagnosticSession.cpp src/DirettaDiagnosticSession.h src/IPCServer.cpp src/IPCServer.h src/DirettaDeviceSettings.cpp src/DirettaDeviceSettings.h src/DirettaStatus.cpp src/DirettaStatus.h src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
 	@echo "Building SDK DirettaRenderer diagnostics tests..."
-	$(CXX) $(CXXFLAGS) $(INCLUDES) -DDIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS tests/test_diretta_renderer_diagnostics.cpp src/DirettaRenderer.cpp src/AudioEngine.cpp src/DirettaSync.cpp src/DirettaDiagnostics.cpp src/IPCServer.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp $(LDFLAGS) $(LIBS) -o $@
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -DDIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS tests/test_diretta_renderer_diagnostics.cpp src/DirettaRenderer.cpp src/AudioEngine.cpp src/DirettaSync.cpp src/DirettaDiagnostics.cpp src/DirettaDiagnosticSession.cpp src/IPCServer.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp $(LDFLAGS) $(LIBS) -o $@
+
+bin/test_diretta_diagnostic_session: tests/test_diretta_diagnostic_session.cpp src/DirettaDiagnosticSession.cpp src/DirettaDiagnosticSession.h Makefile | $(BINDIR)
+	@echo "Building host-only diagnostic session tests..."
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_diretta_diagnostic_session.cpp src/DirettaDiagnosticSession.cpp -o $@
 
 TEST_TARGET = $(BINDIR)/test_audio_memory
 TEST_SOURCES = $(SRCDIR)/test_audio_memory.cpp
@@ -650,6 +655,7 @@ FOCUSED_TEST_TARGETS = \
 	$(BINDIR)/test_ipc_device_settings \
 	$(BINDIR)/test_diretta_diagnostics \
 	$(BINDIR)/test_ipc_diagnostics \
+	$(BINDIR)/test_diretta_diagnostic_session \
 	$(BINDIR)/test_diretta_sync_diagnostics \
 	$(BINDIR)/test_diretta_renderer_diagnostics
 
