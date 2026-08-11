@@ -802,7 +802,9 @@ std::string IPCServer::buildStatusJson(const StatusSnapshot& s) {
 }
 
 std::string IPCServer::buildDiagnosticCountersJson(const DiagnosticCounters& counters) {
-    return std::string("{\"schemaVersion\":1,\"sequence\":")
+    // schemaVersion 2 adds the nanosecond percentiles. The microsecond fields
+    // are still emitted, rounded up, so a schema 1 consumer keeps working.
+    return std::string("{\"schemaVersion\":2,\"sequence\":")
         + std::to_string(counters.sequence)
         + ",\"streamCallbacks\":" + std::to_string(counters.streamCallbacks)
         + ",\"pushes\":" + std::to_string(counters.pushes)
@@ -811,6 +813,10 @@ std::string IPCServer::buildDiagnosticCountersJson(const DiagnosticCounters& cou
         + ",\"reconnects\":" + std::to_string(counters.reconnects)
         + ",\"sdkErrors\":" + std::to_string(counters.sdkErrors)
         + ",\"bytesSent\":" + std::to_string(counters.bytesSent)
+        + ",\"maxCallbackNs\":" + std::to_string(counters.maxCallbackNs)
+        + ",\"p50CallbackNs\":" + std::to_string(counters.p50CallbackNs)
+        + ",\"p95CallbackNs\":" + std::to_string(counters.p95CallbackNs)
+        + ",\"p99CallbackNs\":" + std::to_string(counters.p99CallbackNs)
         + ",\"maxCallbackUs\":" + std::to_string(counters.maxCallbackUs)
         + ",\"p50CallbackUs\":" + std::to_string(counters.p50CallbackUs)
         + ",\"p95CallbackUs\":" + std::to_string(counters.p95CallbackUs)

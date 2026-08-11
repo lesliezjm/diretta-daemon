@@ -1,19 +1,33 @@
 #include "DirettaDiagnostics.h"
 
+namespace {
+
+// Rounds up so the microsecond view of a nanosecond measurement is always a
+// conservative upper bound. Computed without adding 999 first, which would
+// overflow for a maximum near UINT64_MAX.
+uint64_t microsecondsCeil(uint64_t nanoseconds) noexcept {
+    return nanoseconds / 1000 + (nanoseconds % 1000 != 0 ? 1 : 0);
+}
+
+}  // namespace
+
 DirettaDiagnostics::DirettaDiagnostics() noexcept {
     for (std::atomic<uint64_t>& bucket : latencyHistogram_) {
         bucket.store(0, std::memory_order_relaxed);
     }
 }
 
-void DirettaDiagnostics::recordStreamCallback(uint64_t durationUs) noexcept {
+void DirettaDiagnostics::recordStreamCallbackNs(uint64_t durationNs) noexcept {
     streamCallbacks_.fetch_add(1, std::memory_order_relaxed);
-    latencyHistogram_[bucketFor(durationUs)].fetch_add(1, std::memory_order_relaxed);
+    latencyHistogram_[bucketFor(durationNs)].fetch_add(1, std::memory_order_relaxed);
 
-    uint64_t currentMaximum = maxCallbackUs_.load(std::memory_order_relaxed);
-    while (currentMaximum < durationUs &&
-           !maxCallbackUs_.compare_exchange_weak(
-               currentMaximum, durationUs, std::memory_order_relaxed,
+    // The common case is a callback no slower than one already seen, so the
+    // load is read once and the compare-exchange is entered only when this
+    // sample actually raises the maximum.
+    uint64_t currentMaximum = maxCallbackNs_.load(std::memory_order_relaxed);
+    while (currentMaximum < durationNs &&
+           !maxCallbackNs_.compare_exchange_weak(
+               currentMaximum, durationNs, std::memory_order_relaxed,
                std::memory_order_relaxed)) {
     }
 
@@ -68,7 +82,8 @@ DiagnosticCounters DirettaDiagnostics::snapshot() const noexcept {
     result.reconnects = reconnects_.load(std::memory_order_relaxed);
     result.sdkErrors = sdkErrors_.load(std::memory_order_relaxed);
     result.bytesSent = bytesSent_.load(std::memory_order_relaxed);
-    result.maxCallbackUs = maxCallbackUs_.load(std::memory_order_relaxed);
+    result.maxCallbackNs = maxCallbackNs_.load(std::memory_order_relaxed);
+    result.maxCallbackUs = microsecondsCeil(result.maxCallbackNs);
     result.latencyUs = latencyUs_.load(std::memory_order_relaxed);
     result.bufferLevelPermille = bufferLevelPermille_.load(std::memory_order_relaxed);
     result.online = online_.load(std::memory_order_relaxed);
@@ -80,32 +95,43 @@ DiagnosticCounters DirettaDiagnostics::snapshot() const noexcept {
         sampleCount += buckets[bucket];
     }
 
-    result.p50CallbackUs = percentile(buckets, sampleCount, 50);
-    result.p95CallbackUs = percentile(buckets, sampleCount, 95);
-    result.p99CallbackUs = percentile(buckets, sampleCount, 99);
+    result.p50CallbackNs = percentile(buckets, sampleCount, 50);
+    result.p95CallbackNs = percentile(buckets, sampleCount, 95);
+    result.p99CallbackNs = percentile(buckets, sampleCount, 99);
+    result.p50CallbackUs = microsecondsCeil(result.p50CallbackNs);
+    result.p95CallbackUs = microsecondsCeil(result.p95CallbackNs);
+    result.p99CallbackUs = microsecondsCeil(result.p99CallbackNs);
     result.sequence = sequence_.load(std::memory_order_acquire);
     return result;
 }
 
-std::size_t DirettaDiagnostics::bucketFor(uint64_t durationUs) noexcept {
-    if (durationUs <= 1) {
-        return 0;
+std::size_t DirettaDiagnostics::bucketFor(uint64_t durationNs) noexcept {
+    // Linear region: every nanosecond below the second octave is exact, which
+    // also keeps the leading-zero count below well-defined (it is never 0).
+    if (durationNs < kSubBucketCount * 2) {
+        return static_cast<std::size_t>(durationNs);
     }
 
-    std::size_t bucket = 0;
-    uint64_t upperBound = 1;
-    while (bucket + 1 < kLatencyBucketCount && durationUs > upperBound) {
-        upperBound <<= 1;
-        ++bucket;
-    }
-    return bucket;
+    // floor(log2(durationNs)); >= 4 here, so the shift below cannot underflow.
+    const auto exponent =
+        static_cast<std::size_t>(63 - __builtin_clzll(durationNs));
+    const std::size_t bucket =
+        ((exponent - kSubBucketBits + 1) << kSubBucketBits) +
+        static_cast<std::size_t>((durationNs >> (exponent - kSubBucketBits)) &
+                                 (kSubBucketCount - 1));
+    return bucket < kLatencyBucketCount ? bucket : kLatencyBucketCount - 1;
 }
 
 uint64_t DirettaDiagnostics::bucketUpperBound(std::size_t bucket) noexcept {
     if (bucket >= kLatencyBucketCount - 1) {
-        return kMaxLatencyBucketUs;
+        return kMaxLatencyBucketNs;
     }
-    return UINT64_C(1) << bucket;
+    if (bucket < kSubBucketCount * 2) {
+        return bucket;
+    }
+    const std::size_t shift = (bucket >> kSubBucketBits) - 1;
+    const uint64_t sub = bucket & (kSubBucketCount - 1);
+    return ((kSubBucketCount + sub + 1) << shift) - 1;
 }
 
 uint64_t DirettaDiagnostics::nearestRank(uint64_t sampleCount,
@@ -139,7 +165,7 @@ uint64_t DirettaDiagnostics::percentile(
         }
     }
 
-    return kMaxLatencyBucketUs;
+    return kMaxLatencyBucketNs;
 }
 
 void DirettaDiagnostics::advanceSequence() noexcept {

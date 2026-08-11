@@ -70,7 +70,7 @@ std::string readFixture(const char* path) {
 }
 
 std::string expectedResponse(const DiagnosticCounters& counters) {
-    return std::string("{\"ok\":true,\"diagnostic_counters\":{\"schemaVersion\":1,\"sequence\":")
+    return std::string("{\"ok\":true,\"diagnostic_counters\":{\"schemaVersion\":2,\"sequence\":")
         + std::to_string(counters.sequence)
         + ",\"streamCallbacks\":" + std::to_string(counters.streamCallbacks)
         + ",\"pushes\":" + std::to_string(counters.pushes)
@@ -79,6 +79,10 @@ std::string expectedResponse(const DiagnosticCounters& counters) {
         + ",\"reconnects\":" + std::to_string(counters.reconnects)
         + ",\"sdkErrors\":" + std::to_string(counters.sdkErrors)
         + ",\"bytesSent\":" + std::to_string(counters.bytesSent)
+        + ",\"maxCallbackNs\":" + std::to_string(counters.maxCallbackNs)
+        + ",\"p50CallbackNs\":" + std::to_string(counters.p50CallbackNs)
+        + ",\"p95CallbackNs\":" + std::to_string(counters.p95CallbackNs)
+        + ",\"p99CallbackNs\":" + std::to_string(counters.p99CallbackNs)
         + ",\"maxCallbackUs\":" + std::to_string(counters.maxCallbackUs)
         + ",\"p50CallbackUs\":" + std::to_string(counters.p50CallbackUs)
         + ",\"p95CallbackUs\":" + std::to_string(counters.p95CallbackUs)
@@ -102,6 +106,10 @@ void testReadOnlyDiagnosticCountersWithoutControl() {
     fixture.reconnects = 4;
     fixture.sdkErrors = 5;
     fixture.bytesSent = 123456789;
+    fixture.maxCallbackNs = 2048000;
+    fixture.p50CallbackNs = 7500;
+    fixture.p95CallbackNs = 15500;
+    fixture.p99CallbackNs = 31500;
     fixture.maxCallbackUs = 2048;
     fixture.p50CallbackUs = 8;
     fixture.p95CallbackUs = 16;

@@ -29,20 +29,61 @@ void expect(bool condition, const char* message) {
     }
 }
 
-void expectSingleDurationBucket(uint64_t durationUs, uint64_t expectedBucketUs) {
+void expectSingleDurationBucket(uint64_t durationNs, uint64_t expectedBucketNs) {
     DirettaDiagnostics diagnostics;
-    diagnostics.recordStreamCallback(durationUs);
+    diagnostics.recordStreamCallbackNs(durationNs);
 
     const DiagnosticCounters snapshot = diagnostics.snapshot();
     expect(snapshot.sequence == 1, "one callback advances sequence once");
     expect(snapshot.streamCallbacks == 1, "one callback increments streamCallbacks");
-    expect(snapshot.maxCallbackUs == durationUs, "one callback establishes maxCallbackUs");
-    expect(snapshot.p50CallbackUs == expectedBucketUs,
+    expect(snapshot.maxCallbackNs == durationNs, "one callback establishes maxCallbackNs");
+    expect(snapshot.p50CallbackNs == expectedBucketNs,
            "p50 reports the inclusive bucket bound");
-    expect(snapshot.p95CallbackUs == expectedBucketUs,
+    expect(snapshot.p95CallbackNs == expectedBucketNs,
            "p95 reports the inclusive bucket bound");
-    expect(snapshot.p99CallbackUs == expectedBucketUs,
+    expect(snapshot.p99CallbackNs == expectedBucketNs,
            "p99 reports the inclusive bucket bound");
+}
+
+// The regression this whole change exists for: every candidate the autotuner
+// probed on real hardware reported p95 == p99 == 1us, because a sub-microsecond
+// callback was truncated to zero before it ever reached the histogram and the
+// bottom bucket then reported its 1us upper bound. Distinct sub-microsecond
+// durations must land in distinct buckets and stay distinguishable.
+void testSubMicrosecondResolution() {
+    expect(DirettaDiagnostics::bucketFor(200) != DirettaDiagnostics::bucketFor(400),
+           "200ns and 400ns are not the same bucket");
+    expect(DirettaDiagnostics::bucketFor(400) != DirettaDiagnostics::bucketFor(900),
+           "400ns and 900ns are not the same bucket");
+
+    DirettaDiagnostics fast;
+    DirettaDiagnostics slow;
+    for (int sample = 0; sample < 1000; ++sample) {
+        fast.recordStreamCallbackNs(200);
+        slow.recordStreamCallbackNs(800);
+    }
+    const DiagnosticCounters fastSnapshot = fast.snapshot();
+    const DiagnosticCounters slowSnapshot = slow.snapshot();
+    expect(fastSnapshot.p99CallbackNs < slowSnapshot.p99CallbackNs,
+           "a 200ns callback load scores below an 800ns one");
+    expect(fastSnapshot.p99CallbackNs >= 200 && fastSnapshot.p99CallbackNs < 260,
+           "200ns p99 stays within one sub-bucket of the true value");
+    expect(slowSnapshot.p99CallbackNs >= 800 && slowSnapshot.p99CallbackNs < 1000,
+           "800ns p99 stays within one sub-bucket of the true value");
+
+    // Existing microsecond consumers must keep seeing a conservative,
+    // never-understated upper bound, so the wire stays compatible.
+    expect(fastSnapshot.p99CallbackUs == 1, "sub-microsecond still rounds up to 1us");
+    expect(slowSnapshot.p99CallbackUs == 1, "sub-microsecond still rounds up to 1us");
+}
+
+void testMicrosecondFieldsRoundUp() {
+    DirettaDiagnostics diagnostics;
+    diagnostics.recordStreamCallbackNs(2500);
+    const DiagnosticCounters snapshot = diagnostics.snapshot();
+    expect(snapshot.p99CallbackUs == 3, "2500ns reports as 3us, never truncated to 2us");
+    expect(snapshot.maxCallbackUs == 3, "maxCallbackUs rounds the nanosecond maximum up");
+    expect(snapshot.maxCallbackNs == 2500, "maxCallbackNs keeps the exact duration");
 }
 
 void testEmptySnapshot() {
@@ -57,9 +98,10 @@ void testEmptySnapshot() {
     expect(snapshot.reconnects == 0, "empty diagnostics has no reconnects");
     expect(snapshot.sdkErrors == 0, "empty diagnostics has no SDK errors");
     expect(snapshot.bytesSent == 0, "empty diagnostics has no bytes sent");
-    expect(snapshot.maxCallbackUs == 0, "empty diagnostics has no maximum callback time");
+    expect(snapshot.maxCallbackUs == 0 && snapshot.maxCallbackNs == 0,
+           "empty diagnostics has no maximum callback time");
     expect(snapshot.p50CallbackUs == 0 && snapshot.p95CallbackUs == 0 &&
-               snapshot.p99CallbackUs == 0,
+               snapshot.p99CallbackUs == 0 && snapshot.p99CallbackNs == 0,
            "empty histogram reports zero percentiles");
     expect(snapshot.latencyUs == 0, "empty diagnostics has zero runtime latency");
     expect(snapshot.bufferLevelPermille == 0, "empty diagnostics has zero buffer level");
@@ -67,62 +109,70 @@ void testEmptySnapshot() {
 }
 
 void testExactBucketBoundaries() {
-    expectSingleDurationBucket(0, 1);
+    // Below the first octave every nanosecond is its own exact bucket.
+    expectSingleDurationBucket(0, 0);
     expectSingleDurationBucket(1, 1);
     expectSingleDurationBucket(2, 2);
-    expectSingleDurationBucket(3, 4);
-    expectSingleDurationBucket(4, 4);
-    expectSingleDurationBucket(5, 8);
-    expectSingleDurationBucket(8, 8);
-    expectSingleDurationBucket(9, 16);
-    expectSingleDurationBucket(1ULL << 31, 1ULL << 31);
-    expectSingleDurationBucket((1ULL << 31) + 1, 1ULL << 31);
+    expectSingleDurationBucket(15, 15);
+    // From there each octave is split into eight sub-buckets, so the reported
+    // value is the inclusive upper bound of a band at most 12.5 percent wide.
+    expectSingleDurationBucket(16, 17);
+    expectSingleDurationBucket(17, 17);
+    expectSingleDurationBucket(18, 19);
+    expectSingleDurationBucket(32, 35);
+    expectSingleDurationBucket(1ULL << 34, DirettaDiagnostics::kMaxLatencyBucketNs);
 }
 
 void testNearestRankPercentiles() {
     DirettaDiagnostics diagnostics;
-    for (uint64_t exponent = 0; exponent < 20; ++exponent) {
-        diagnostics.recordStreamCallback(1ULL << exponent);
+    for (uint64_t exponent = 4; exponent < 24; ++exponent) {
+        diagnostics.recordStreamCallbackNs(1ULL << exponent);
     }
 
+    const auto boundFor = [](uint64_t ns) {
+        return DirettaDiagnostics::bucketUpperBound(DirettaDiagnostics::bucketFor(ns));
+    };
     const DiagnosticCounters snapshot = diagnostics.snapshot();
     expect(snapshot.streamCallbacks == 20, "percentile sample count is retained");
-    expect(snapshot.p50CallbackUs == (1ULL << 9), "p50 uses ceil(50 percent of N)");
-    expect(snapshot.p95CallbackUs == (1ULL << 18), "p95 uses ceil(95 percent of N)");
-    expect(snapshot.p99CallbackUs == (1ULL << 19), "p99 uses ceil(99 percent of N)");
+    expect(snapshot.p50CallbackNs == boundFor(1ULL << 13), "p50 uses ceil(50 percent of N)");
+    expect(snapshot.p95CallbackNs == boundFor(1ULL << 22), "p95 uses ceil(95 percent of N)");
+    expect(snapshot.p99CallbackNs == boundFor(1ULL << 23), "p99 uses ceil(99 percent of N)");
 
     DirettaDiagnostics smallSample;
-    smallSample.recordStreamCallback(1);
-    smallSample.recordStreamCallback(2);
-    smallSample.recordStreamCallback(4);
+    smallSample.recordStreamCallbackNs(1);
+    smallSample.recordStreamCallbackNs(2);
+    smallSample.recordStreamCallbackNs(4);
     const DiagnosticCounters smallSnapshot = smallSample.snapshot();
-    expect(smallSnapshot.p50CallbackUs == 2, "p50 rank is at least one and rounds upward");
-    expect(smallSnapshot.p95CallbackUs == 4, "p95 rank rounds upward for a small sample");
-    expect(smallSnapshot.p99CallbackUs == 4, "p99 rank rounds upward for a small sample");
+    expect(smallSnapshot.p50CallbackNs == 2, "p50 rank is at least one and rounds upward");
+    expect(smallSnapshot.p95CallbackNs == 4, "p95 rank rounds upward for a small sample");
+    expect(smallSnapshot.p99CallbackNs == 4, "p99 rank rounds upward for a small sample");
 }
 
 void testFinalBucketSaturationPreservesMaximum() {
     DirettaDiagnostics diagnostics;
-    diagnostics.recordStreamCallback(1ULL << 31);
-    diagnostics.recordStreamCallback((1ULL << 31) + 1);
-    diagnostics.recordStreamCallback(std::numeric_limits<uint64_t>::max());
+    diagnostics.recordStreamCallbackNs(1ULL << 34);
+    diagnostics.recordStreamCallbackNs((1ULL << 34) + 1);
+    diagnostics.recordStreamCallbackNs(std::numeric_limits<uint64_t>::max());
 
     const DiagnosticCounters snapshot = diagnostics.snapshot();
-    expect(snapshot.p50CallbackUs == (1ULL << 31),
-           "values above 2^31 saturate the final histogram bucket");
-    expect(snapshot.p95CallbackUs == (1ULL << 31),
+    expect(snapshot.p50CallbackNs == DirettaDiagnostics::kMaxLatencyBucketNs,
+           "values above the final bound saturate the final histogram bucket");
+    expect(snapshot.p95CallbackNs == DirettaDiagnostics::kMaxLatencyBucketNs,
            "p95 remains in the saturated final histogram bucket");
-    expect(snapshot.p99CallbackUs == (1ULL << 31),
+    expect(snapshot.p99CallbackNs == DirettaDiagnostics::kMaxLatencyBucketNs,
            "p99 remains in the saturated final histogram bucket");
-    expect(snapshot.maxCallbackUs == std::numeric_limits<uint64_t>::max(),
-           "maxCallbackUs preserves the exact unsaturated duration");
+    expect(snapshot.maxCallbackNs == std::numeric_limits<uint64_t>::max(),
+           "maxCallbackNs preserves the exact unsaturated duration");
+    expect(snapshot.maxCallbackUs ==
+               std::numeric_limits<uint64_t>::max() / 1000 + 1,
+           "the microsecond maximum rounds up without overflowing");
 }
 
 void testCountersRuntimeAndMonotonicity() {
     DirettaDiagnostics diagnostics;
     const DiagnosticCounters initial = diagnostics.snapshot();
 
-    diagnostics.recordStreamCallback(100);
+    diagnostics.recordStreamCallbackNs(100);
     diagnostics.recordPush(512);
     diagnostics.recordUnderrun();
     diagnostics.recordRebufferEntry();
@@ -139,12 +189,13 @@ void testCountersRuntimeAndMonotonicity() {
     expect(first.reconnects == 1, "reconnect counter is retained");
     expect(first.sdkErrors == 1, "SDK error counter is retained");
     expect(first.bytesSent == 512, "recordPush accumulates bytesSent exactly once");
-    expect(first.maxCallbackUs == 100, "maximum callback time is retained");
+    expect(first.maxCallbackNs == 100, "maximum callback time is retained");
+    expect(first.maxCallbackUs == 1, "a 100ns maximum rounds up to 1us");
     expect(first.latencyUs == 456, "runtime latency is updated");
     expect(first.bufferLevelPermille == 1000, "buffer level is clamped to one thousand permille");
     expect(first.online, "runtime online state is updated");
 
-    diagnostics.recordStreamCallback(25);
+    diagnostics.recordStreamCallbackNs(25);
     diagnostics.setRuntime(10, 700, false);
     const DiagnosticCounters second = diagnostics.snapshot();
     expect(second.sequence == first.sequence + 2, "later mutations continue sequence monotonically");
@@ -155,7 +206,7 @@ void testCountersRuntimeAndMonotonicity() {
     expect(second.reconnects >= first.reconnects, "reconnects never decrease");
     expect(second.sdkErrors >= first.sdkErrors, "SDK errors never decrease");
     expect(second.bytesSent >= first.bytesSent, "bytesSent never decreases");
-    expect(second.maxCallbackUs == first.maxCallbackUs, "maximum callback time does not decrease");
+    expect(second.maxCallbackNs == first.maxCallbackNs, "maximum callback time does not decrease");
     expect(second.latencyUs == 10, "latest runtime latency is replaceable");
     expect(second.bufferLevelPermille == 700, "runtime buffer level is replaceable");
     expect(!second.online, "runtime online state is replaceable");
@@ -186,7 +237,7 @@ void testConcurrentSnapshotsAndMutations() {
                 current.reconnects < previous.reconnects ||
                 current.sdkErrors < previous.sdkErrors ||
                 current.bytesSent < previous.bytesSent ||
-                current.maxCallbackUs < previous.maxCallbackUs) {
+                current.maxCallbackNs < previous.maxCallbackNs) {
                 monotonic.store(false, std::memory_order_relaxed);
             }
             previous = current;
@@ -200,7 +251,7 @@ void testConcurrentSnapshotsAndMutations() {
             finalSnapshot.reconnects < previous.reconnects ||
             finalSnapshot.sdkErrors < previous.sdkErrors ||
             finalSnapshot.bytesSent < previous.bytesSent ||
-            finalSnapshot.maxCallbackUs < previous.maxCallbackUs) {
+            finalSnapshot.maxCallbackNs < previous.maxCallbackNs) {
             monotonic.store(false, std::memory_order_relaxed);
         }
     });
@@ -214,7 +265,7 @@ void testConcurrentSnapshotsAndMutations() {
             }
 
             for (uint64_t iteration = 0; iteration < iterations; ++iteration) {
-                diagnostics.recordStreamCallback(iteration + worker + 1);
+                diagnostics.recordStreamCallbackNs(iteration + worker + 1);
                 diagnostics.recordPush(64);
                 if (iteration % 5 == 0) diagnostics.recordUnderrun();
                 if (iteration % 7 == 0) diagnostics.recordRebufferEntry();
@@ -256,7 +307,7 @@ void testConcurrentSnapshotsAndMutations() {
     expect(snapshot.sdkErrors == expectedSdkErrors, "concurrent SDK error count is exact");
     expect(snapshot.bytesSent == expectedCallbacks * 64,
            "concurrent bytes sent count is exact");
-    expect(snapshot.maxCallbackUs == iterations + workerCount - 1,
+    expect(snapshot.maxCallbackNs == iterations + workerCount - 1,
            "concurrent maximum callback time is exact");
     expect(snapshot.bufferLevelPermille <= 1000,
            "concurrent runtime buffer level remains clamped");
@@ -266,6 +317,8 @@ void testConcurrentSnapshotsAndMutations() {
 
 int main() {
     testEmptySnapshot();
+    testSubMicrosecondResolution();
+    testMicrosecondFieldsRoundUp();
     testExactBucketBoundaries();
     testNearestRankPercentiles();
     testFinalBucketSaturationPreservesMaximum();

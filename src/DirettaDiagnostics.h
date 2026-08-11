@@ -21,8 +21,16 @@ struct DiagnosticCounters final {
     uint64_t reconnects = 0;
     uint64_t sdkErrors = 0;
     uint64_t bytesSent = 0;
-    uint64_t maxCallbackUs = 0;
 
+    // Nanoseconds are the measured unit. The microsecond fields are kept for
+    // existing consumers and are rounded *up* from the nanosecond value, so a
+    // sub-microsecond callback still reports 1us there and never understates.
+    uint64_t maxCallbackNs = 0;
+    uint64_t p50CallbackNs = 0;
+    uint64_t p95CallbackNs = 0;
+    uint64_t p99CallbackNs = 0;
+
+    uint64_t maxCallbackUs = 0;
     uint64_t p50CallbackUs = 0;
     uint64_t p95CallbackUs = 0;
     uint64_t p99CallbackUs = 0;
@@ -33,14 +41,28 @@ struct DiagnosticCounters final {
 
 class DirettaDiagnostics final {
 public:
-    static constexpr std::size_t kLatencyBucketCount = 32;
-    static constexpr uint64_t kMaxLatencyBucketUs = UINT64_C(1) << 31;
+    // Durations are bucketed in nanoseconds. Below kSubBucketCount * 2 every
+    // nanosecond is its own bucket; above that each octave is split into
+    // kSubBucketCount linear sub-buckets, bounding the relative error at
+    // 1/kSubBucketCount (12.5%). Microsecond power-of-two buckets could not
+    // distinguish any two sub-microsecond callbacks at all, which made the
+    // autotuner's p99 headroom criterion constant across every candidate.
+    static constexpr std::size_t kSubBucketBits = 3;
+    static constexpr uint64_t kSubBucketCount = UINT64_C(1) << kSubBucketBits;
+    static constexpr std::size_t kLatencyBucketCount = 256;
+    // Inclusive upper bound of the saturating final bucket: 2^34 - 1 ns ~ 17s.
+    static constexpr uint64_t kMaxLatencyBucketNs = (UINT64_C(1) << 34) - 1;
 
     DirettaDiagnostics() noexcept;
 
     // The callback path performs only fixed local arithmetic and atomic
-    // operations: no allocation, sorting, or locking.
-    void recordStreamCallback(uint64_t durationUs) noexcept;
+    // operations: no allocation, sorting, or locking. Bucket selection is
+    // branch-light and O(1) via a leading-zero count.
+    void recordStreamCallbackNs(uint64_t durationNs) noexcept;
+
+    // Exposed for tests so bucket boundaries can be asserted directly.
+    static std::size_t bucketFor(uint64_t durationNs) noexcept;
+    static uint64_t bucketUpperBound(std::size_t bucket) noexcept;
     void recordPush(uint64_t bytes) noexcept;
     void recordUnderrun() noexcept;
     void recordRebufferEntry() noexcept;
@@ -55,8 +77,6 @@ public:
     DiagnosticCounters snapshot() const noexcept;
 
 private:
-    static std::size_t bucketFor(uint64_t durationUs) noexcept;
-    static uint64_t bucketUpperBound(std::size_t bucket) noexcept;
     static uint64_t nearestRank(uint64_t sampleCount,
                                 uint64_t percentile) noexcept;
     static uint64_t percentile(
@@ -73,7 +93,7 @@ private:
     std::atomic<uint64_t> reconnects_{0};
     std::atomic<uint64_t> sdkErrors_{0};
     std::atomic<uint64_t> bytesSent_{0};
-    std::atomic<uint64_t> maxCallbackUs_{0};
+    std::atomic<uint64_t> maxCallbackNs_{0};
 
     std::atomic<uint64_t> latencyUs_{0};
     std::atomic<uint32_t> bufferLevelPermille_{0};

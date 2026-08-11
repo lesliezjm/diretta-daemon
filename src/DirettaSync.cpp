@@ -224,9 +224,13 @@ public:
         : diagnostics_(diagnostics), started_(std::chrono::steady_clock::now()) {}
 
     ~StreamCallbackDiagnosticsGuard() noexcept {
-        const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+        // Nanoseconds, not microseconds: this callback routinely completes in
+        // well under a microsecond, and duration_cast truncates toward zero, so
+        // the microsecond form reported every sample as 0 and made the
+        // histogram's percentiles a constant.
+        const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - started_).count();
-        diagnostics_.recordStreamCallback(
+        diagnostics_.recordStreamCallbackNs(
             elapsed > 0 ? static_cast<uint64_t>(elapsed) : uint64_t{0});
     }
 
