@@ -344,3 +344,88 @@ ParseResult parseConfig(const std::map<std::string, std::string>& overrides,
     result.ok = result.errors.empty();
     return result;
 }
+
+CommandLineResult parseCommandLine(int argc, char* argv[], std::size_t onlineCpuCount) {
+    CommandLineResult result;
+    std::map<std::string, std::string> overrides;
+
+    static const std::map<std::string, std::string> optionKeys = {
+        {"--thread-mode", "THREAD_MODE"},
+        {"--cycle-time", "CYCLE_TIME"},
+        {"--cycle-min-time", "CYCLE_MIN_TIME"},
+        {"--info-cycle", "INFO_CYCLE"},
+        {"--mtu", "MTU"},
+        {"--transfer-mode", "TRANSFER_MODE"},
+        {"--transfer-fragments", "TRANSFER_FRAGMENTS"},
+        {"--pcm-output-mode", "PCM_OUTPUT_MODE"},
+        {"--target-profile-limit", "TARGET_PROFILE_LIMIT"},
+        {"--ms-mode", "MS_MODE_REQUEST"},
+        {"--renderer-name", "RENDERER_NAME"},
+        {"--cpu-audio", "CPU_AUDIO"},
+        {"--cpu-other", "CPU_OTHER"},
+        {"--cpu-other-range", "CPU_OTHER_RANGE"},
+    };
+
+    auto requireValue = [&](int& index, const std::string& option, std::string& value) {
+        if (index + 1 >= argc) {
+            addError(result, option + " requires a value");
+            return false;
+        }
+        value = argv[++index];
+        return true;
+    };
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        std::string value;
+
+        if (arg == "--socket-path" || arg == "-s") {
+            if (requireValue(i, arg, value)) result.config.socketPath = value;
+        } else if (arg == "--target" || arg == "-t") {
+            if (requireValue(i, arg, value)) {
+                int target = 0;
+                if (!parseInteger(value, target) || target < 0) {
+                    addError(result, "--target must be a non-negative integer");
+                } else {
+                    result.config.targetIndex = target == 0 ? -1 : target - 1;
+                }
+            }
+        } else if (arg == "--interface") {
+            if (requireValue(i, arg, value)) result.config.networkInterface = value;
+        } else if (arg == "--list-targets" || arg == "-l") {
+            result.action = CommandAction::LIST_TARGETS;
+        } else if (arg == "--version" || arg == "-V") {
+            result.action = CommandAction::VERSION;
+        } else if (arg == "--help" || arg == "-h") {
+            result.action = CommandAction::HELP;
+        } else if (arg == "--verbose" || arg == "-v") {
+            result.config.verbose = true;
+            result.config.quiet = false;
+        } else if (arg == "--quiet" || arg == "-q") {
+            result.config.quiet = true;
+            result.config.verbose = false;
+        } else if (arg == "--rt-priority") {
+            if (requireValue(i, arg, value)) {
+                int priority = 0;
+                if (!parseInteger(value, priority) || priority < 1 || priority > 99) {
+                    addError(result, "--rt-priority must be an integer in [1,99]");
+                } else {
+                    result.config.rtPriority = priority;
+                }
+            }
+        } else {
+            const auto optionIt = optionKeys.find(arg);
+            if (optionIt == optionKeys.end()) {
+                addError(result, "unknown option: " + arg);
+            } else if (requireValue(i, arg, value)) {
+                overrides[optionIt->second] = value;
+            }
+        }
+    }
+
+    const ParseResult configResult = parseConfig(overrides, onlineCpuCount);
+    result.config.diretta = configResult.config;
+    result.errors.insert(result.errors.end(), configResult.errors.begin(), configResult.errors.end());
+    result.ok = result.errors.empty();
+    return result;
+}

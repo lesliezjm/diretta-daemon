@@ -118,154 +118,46 @@ void listTargets() {
     std::cout << std::endl;
 }
 
-DirettaRenderer::Config parseArguments(int argc, char* argv[]) {
-    DirettaRenderer::Config config;
+static void printHelp(const char* program) {
+    std::cout << "Diretta Host Daemon (IPC controlled)\n\n"
+              << "Usage: " << program << " [options]\n\n"
+              << "Options:\n"
+              << "  --socket-path, -s <path>  IPC socket path (default: /tmp/diretta-renderer.sock)\n"
+              << "  --target, -t <index>      Target index (1-based; 0=none, use IPC)\n"
+              << "  --interface <name>        Network interface name\n"
+              << "  --list-targets, -l        List targets and exit\n"
+              << "  --verbose, -v             INFO + DEBUG logging\n"
+              << "  --quiet, -q               WARN-only logging\n"
+              << "  --version, -V             Show daemon and SDK versions\n"
+              << "  --help, -h                Show this help\n\n"
+              << "SDK parameters:\n"
+              << "  --thread-mode <0..65535>  SDK thread-mode bitmask\n"
+              << "  --cycle-time <333..100000>  Cycle time in microseconds; explicit value disables auto\n"
+              << "  --cycle-min-time <0..100000>  Random-mode minimum cycle in microseconds\n"
+              << "  --info-cycle <1000..10000000>  Information cycle in microseconds\n"
+              << "  --mtu <0|576..65535>     MTU bytes; 0 selects measurement/fallback\n"
+              << "  --transfer-mode <mode>   auto|fix|var|varmax|fixauto|varauto|random\n"
+              << "  --transfer-fragments <1..64>  Maximum simultaneous transmissions\n"
+              << "  --pcm-output-mode <mode> auto|force16|force24|force32|prefer32\n"
+              << "  --target-profile-limit <0..1000000>  TargetProfile limit in microseconds\n"
+              << "  --ms-mode <mode>          Request: auto|none|ms1|ms2|ms3; effective MS mode is read-only\n"
+              << "  --renderer-name <name>   SDK host identity\n"
+              << "  --cpu-audio <-1|online>  SDK audio CPU; -1 means unpinned\n"
+              << "  --cpu-other <-1|online>  SDK other CPU; -1 means unpinned\n"
+              << "  --cpu-other-range <0..online>  SDK other CPU range\n"
+              << "  --rt-priority <1..99>    SCHED_FIFO priority\n";
+}
 
-    for (int i = 1; i < argc; i++) {
-        std::string arg = argv[i];
-
-        if ((arg == "--socket-path" || arg == "-s") && i + 1 < argc) {
-            config.socketPath = argv[++i];
-        }
-        else if ((arg == "--target" || arg == "-t") && i + 1 < argc) {
-            int userIndex = std::atoi(argv[++i]);
-            if (userIndex < 0) {
-                std::cerr << "Invalid target index. Must be >= 0 (0 = no target)" << std::endl;
-                exit(1);
-            }
-            config.targetIndex = (userIndex == 0) ? -1 : userIndex - 1;
-        }
-        else if (arg == "--interface" && i + 1 < argc) {
-            config.networkInterface = argv[++i];
-        }
-        else if (arg == "--list-targets" || arg == "-l") {
-            listTargets();
-            exit(0);
-        }
-        else if (arg == "--version" || arg == "-V") {
-            std::cout << "═══════════════════════════════════════════════════════" << std::endl;
-            std::cout << "  Diretta Host Daemon v" << RENDERER_VERSION << std::endl;
-            std::cout << "═══════════════════════════════════════════════════════" << std::endl;
-            std::cout << "Build: " << RENDERER_BUILD_DATE << " " << RENDERER_BUILD_TIME << std::endl;
-            std::cout << "SDK package: " << DIRETTA_SDK_PACKAGE_VERSION << std::endl;
-            std::cout << "SDK release: " << DIRETTA_SDK_RELEASE_NO << std::endl;
-            std::cout << "SDK variant: " << DIRETTA_SDK_VARIANT << std::endl;
-            std::cout << "SDK logging: " << (DIRETTA_SDK_NOLOG ? "disabled" : "enabled") << std::endl;
-            std::cout << "═══════════════════════════════════════════════════════" << std::endl;
-            exit(0);
-        }
-        else if (arg == "--verbose" || arg == "-v") {
-            g_verbose = true;
-            g_logLevel = LogLevel::DEBUG;
-            std::cout << "Verbose mode enabled (log level: DEBUG)" << std::endl;
-        }
-        else if (arg == "--quiet" || arg == "-q") {
-            g_logLevel = LogLevel::WARN;
-            std::cout << "Quiet mode enabled (log level: WARN)" << std::endl;
-        }
-        // Advanced Diretta SDK settings
-        else if (arg == "--thread-mode" && i + 1 < argc) {
-            config.threadMode = std::atoi(argv[++i]);
-        }
-        else if (arg == "--cycle-time" && i + 1 < argc) {
-            config.cycleTime = std::atoi(argv[++i]);
-            if (config.cycleTime < 333 || config.cycleTime > 10000) {
-                std::cerr << "Warning: cycle-time should be between 333-10000 us" << std::endl;
-            }
-        }
-        else if (arg == "--info-cycle" && i + 1 < argc) {
-            config.infoCycle = std::atoi(argv[++i]);
-        }
-        else if (arg == "--cycle-min-time" && i + 1 < argc) {
-            config.cycleMinTime = std::atoi(argv[++i]);
-        }
-        else if (arg == "--transfer-mode" && i + 1 < argc) {
-            config.transferMode = argv[++i];
-            if (config.transferMode != "auto" && config.transferMode != "varmax" &&
-                config.transferMode != "varauto" && config.transferMode != "fixauto" &&
-                config.transferMode != "random") {
-                std::cerr << "Invalid transfer-mode. Use: auto, varmax, varauto, fixauto, random" << std::endl;
-                exit(1);
-            }
-        }
-        else if (arg == "--target-profile-limit" && i + 1 < argc) {
-            config.targetProfileLimitTime = std::atoi(argv[++i]);
-        }
-        else if (arg == "--pcm-output-mode" && i + 1 < argc) {
-            config.pcmOutputMode = argv[++i];
-            if (config.pcmOutputMode != "auto" &&
-                config.pcmOutputMode != "force16" &&
-                config.pcmOutputMode != "force24" &&
-                config.pcmOutputMode != "force32" &&
-                config.pcmOutputMode != "prefer32") {
-                std::cerr << "Invalid pcm-output-mode. Use: auto, force16, force24, force32, prefer32" << std::endl;
-                exit(1);
-            }
-        }
-        else if (arg == "--mtu" && i + 1 < argc) {
-            config.mtu = std::atoi(argv[++i]);
-        }
-        else if (arg == "--rt-priority" && i + 1 < argc) {
-            g_rtPriority = std::atoi(argv[++i]);
-            if (g_rtPriority < 1 || g_rtPriority > 99) {
-                std::cerr << "Warning: rt-priority should be between 1-99" << std::endl;
-                g_rtPriority = std::max(1, std::min(99, g_rtPriority));
-            }
-        }
-        else if (arg == "--cpu-audio" && i + 1 < argc) {
-            config.cpuAudio = std::atoi(argv[++i]);
-            int numCores = static_cast<int>(sysconf(_SC_NPROCESSORS_ONLN));
-            if (config.cpuAudio < 0 || config.cpuAudio >= numCores) {
-                std::cerr << "Warning: --cpu-audio " << config.cpuAudio
-                          << " is invalid (this system has cores 0-" << (numCores - 1) << ")" << std::endl;
-                config.cpuAudio = -1;
-            }
-        }
-        else if (arg == "--cpu-other" && i + 1 < argc) {
-            config.cpuOther = std::atoi(argv[++i]);
-            int numCores = static_cast<int>(sysconf(_SC_NPROCESSORS_ONLN));
-            if (config.cpuOther < 0 || config.cpuOther >= numCores) {
-                std::cerr << "Warning: --cpu-other " << config.cpuOther
-                          << " is invalid (this system has cores 0-" << (numCores - 1) << ")" << std::endl;
-                config.cpuOther = -1;
-            }
-        }
-        else if (arg == "--help" || arg == "-h") {
-            std::cout << "Diretta Host Daemon (IPC controlled)\n\n"
-                      << "Usage: " << argv[0] << " [options]\n\n"
-                      << "Options:\n"
-                      << "  --socket-path, -s <path>  IPC socket path (default: /tmp/diretta-renderer.sock)\n"
-                      << "  --target, -t <index>      Select Diretta target by index (1, 2, 3...; 0=none, use IPC)\n"
-                      << "  --interface <name>        Network interface to bind (e.g., eth0)\n"
-                      << "  --list-targets, -l        List available Diretta targets and exit\n"
-                      << "  --verbose, -v             Enable verbose debug output (log level: DEBUG)\n"
-                      << "  --quiet, -q               Quiet mode - only errors and warnings (log level: WARN)\n"
-                      << "  --version, -V             Show version information\n"
-                      << "  --help, -h                Show this help\n"
-                      << "\n"
-                      << "Advanced Diretta SDK settings:\n"
-                      << "  --thread-mode <mode>       SDK thread mode bitmask (default: 1=CRITICAL)\n"
-                      << "  --cycle-time <us>          Max cycle time in microseconds (333-10000, default: auto)\n"
-                      << "  --cycle-min-time <us>      Min cycle time in microseconds (random mode only)\n"
-                      << "  --info-cycle <us>          Info packet cycle in microseconds (default: 100000)\n"
-                      << "  --transfer-mode <mode>     Transfer mode: auto, varmax, varauto, fixauto, random\n"
-                      << "  --target-profile-limit <us> Target profile limit (0=SelfProfile, default: 0)\n"
-                      << "  --pcm-output-mode <mode>   PCM diagnostic mode: auto, force16, force24, force32, prefer32\n"
-                      << "  --mtu <bytes>              MTU override (default: auto-detect)\n"
-                      << "  --rt-priority <1-99>       SCHED_FIFO real-time priority (default: 50)\n"
-                      << "  --cpu-audio <core>         Pin Diretta worker/SDK occupied thread to core\n"
-                      << "  --cpu-other <core>         Pin decode/IPC/logging threads to core\n"
-                      << std::endl;
-            exit(0);
-        }
-        else {
-            std::cerr << "Unknown option: " << arg << std::endl;
-            std::cerr << "Use --help for usage information" << std::endl;
-            exit(1);
-        }
-    }
-
-    return config;
+static void printVersion() {
+    std::cout << "═══════════════════════════════════════════════════════\n"
+              << "  Diretta Host Daemon v" << RENDERER_VERSION << "\n"
+              << "═══════════════════════════════════════════════════════\n"
+              << "Build: " << RENDERER_BUILD_DATE << " " << RENDERER_BUILD_TIME << "\n"
+              << "SDK package: " << DIRETTA_SDK_PACKAGE_VERSION << "\n"
+              << "SDK release: " << DIRETTA_SDK_RELEASE_NO << "\n"
+              << "SDK variant: " << DIRETTA_SDK_VARIANT << "\n"
+              << "SDK logging: " << (DIRETTA_SDK_NOLOG ? "disabled" : "enabled") << "\n"
+              << "═══════════════════════════════════════════════════════\n";
 }
 
 int main(int argc, char* argv[]) {
@@ -311,18 +203,48 @@ int main(int argc, char* argv[]) {
                   << " (" << RENDERER_BUILD_DATE << ")" << std::endl;
     }
 
-    DirettaRenderer::Config config = parseArguments(argc, argv);
+    const CommandLineResult parsed = parseCommandLine(argc, argv);
+    if (!parsed.ok) {
+        for (const std::string& error : parsed.errors) {
+            std::cerr << "Argument error: " << error << std::endl;
+        }
+        std::cerr << "Use --help for usage information" << std::endl;
+        return 1;
+    }
+    if (parsed.action == CommandAction::HELP) {
+        printHelp(argv[0]);
+        return 0;
+    }
+    if (parsed.action == CommandAction::VERSION) {
+        printVersion();
+        return 0;
+    }
+    if (parsed.action == CommandAction::LIST_TARGETS) {
+        listTargets();
+        return 0;
+    }
 
-    if (config.cpuAudio >= 0 && config.cpuOther >= 0 && config.cpuAudio == config.cpuOther) {
+    DirettaRenderer::Config config = parsed.config;
+    g_verbose = config.verbose;
+    g_rtPriority = config.rtPriority;
+    g_logLevel = config.quiet ? LogLevel::WARN : (config.verbose ? LogLevel::DEBUG : LogLevel::INFO);
+    if (config.verbose) {
+        std::cout << "Verbose mode enabled (log level: DEBUG)" << std::endl;
+    } else if (config.quiet) {
+        std::cout << "Quiet mode enabled (log level: WARN)" << std::endl;
+    }
+
+    if (config.diretta.cpuAudio >= 0 && config.diretta.cpuOther >= 0 &&
+        config.diretta.cpuAudio == config.diretta.cpuOther) {
         std::cerr << "Warning: --cpu-audio and --cpu-other are set to the same core ("
-                  << config.cpuAudio << "). No thread isolation will occur." << std::endl;
+                  << config.diretta.cpuAudio << "). No thread isolation will occur." << std::endl;
     }
 
-    if (config.cpuOther >= 0) {
-        pinCurrentThread(config.cpuOther, "Main Thread");
+    if (config.diretta.cpuOther >= 0) {
+        pinCurrentThread(config.diretta.cpuOther, "Main Thread");
     }
 
-    g_cpuOther = config.cpuOther;
+    g_cpuOther = config.diretta.cpuOther;
 
     // Initialize async logging ring buffer (verbose mode only)
     if (g_verbose) {
@@ -340,12 +262,12 @@ int main(int argc, char* argv[]) {
     if (!config.networkInterface.empty()) {
         std::cout << "  Network:  " << config.networkInterface << std::endl;
     }
-    std::cout << "  PCM mode: " << config.pcmOutputMode << std::endl;
-    if (config.cpuAudio >= 0) {
-        std::cout << "  CPU audio: core " << config.cpuAudio << std::endl;
+    std::cout << "  PCM mode: " << pcmOutputModeName(config.diretta.pcmOutputMode) << std::endl;
+    if (config.diretta.cpuAudio >= 0) {
+        std::cout << "  CPU audio: core " << config.diretta.cpuAudio << std::endl;
     }
-    if (config.cpuOther >= 0) {
-        std::cout << "  CPU other: core " << config.cpuOther << std::endl;
+    if (config.diretta.cpuOther >= 0) {
+        std::cout << "  CPU other: core " << config.diretta.cpuOther << std::endl;
     }
     std::cout << std::endl;
 

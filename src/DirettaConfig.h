@@ -59,6 +59,12 @@ struct DirettaConfig {
     int cpuOther = -1;
     int cpuOtherRange = 0;
     std::string rendererName = "PureAlbum";
+
+    // Existing lifecycle tuning remains part of the typed daemon config but
+    // is not exposed as a priority SDK parameter in the G1 schema.
+    unsigned int dacStabilizationMs = 100;
+    unsigned int onlineWaitMs = 2000;
+    unsigned int formatSwitchDelayMs = 800;
 };
 
 struct ParseResult {

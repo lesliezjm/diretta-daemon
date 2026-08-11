@@ -448,6 +448,7 @@ BINDIR = bin
 # Simplified architecture source files:
 # - DirettaSync.cpp replaces DirettaSyncAdapter.cpp + DirettaOutput.cpp
 SOURCES = \
+    $(SRCDIR)/DirettaConfig.cpp \
     $(SRCDIR)/main.cpp \
     $(SRCDIR)/DirettaRenderer.cpp \
     $(SRCDIR)/AudioEngine.cpp \
@@ -574,6 +575,10 @@ CONFIG_TEST_CXXFLAGS = -std=c++17 -Wall -Wextra -O2 -pthread
 bin/test_diretta_config: tests/test_diretta_config.cpp src/DirettaConfig.cpp src/DirettaConfig.h | $(BINDIR)
 	@echo "Building host-only DirettaConfig tests..."
 	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_diretta_config.cpp src/DirettaConfig.cpp -o $@
+
+bin/test_cli_config: tests/test_cli_config.cpp src/DirettaConfig.cpp src/DirettaConfig.h | $(BINDIR)
+	@echo "Building host-only CLI config tests..."
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_cli_config.cpp src/DirettaConfig.cpp -o $@
 
 TEST_TARGET = $(BINDIR)/test_audio_memory
 TEST_SOURCES = $(SRCDIR)/test_audio_memory.cpp

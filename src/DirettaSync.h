@@ -10,6 +10,7 @@
 #define DIRETTA_SYNC_H
 
 #include "DirettaRingBuffer.h"
+#include "DirettaConfig.h"
 
 #include <Sync.hpp>
 #include <Find.hpp>
@@ -306,35 +307,6 @@ private:
 };
 
 //=============================================================================
-// Transfer Mode
-//=============================================================================
-
-enum class DirettaTransferMode { FIX_AUTO, VAR_AUTO, VAR_MAX, RANDOM, AUTO };
-enum class PcmOutputMode { AUTO, FORCE_16, FORCE_24, FORCE_32, PREFER_32 };
-
-//=============================================================================
-// Configuration
-//=============================================================================
-
-struct DirettaConfig {
-    unsigned int cycleTime = 10000;
-    bool cycleTimeAuto = true;
-    DirettaTransferMode transferMode = DirettaTransferMode::AUTO;
-    int threadMode = 1;
-    unsigned int mtu = 0;  // 0 = auto-detect
-    unsigned int mtuFallback = 1500;
-    unsigned int infoCycle = 100000;  // Info packet cycle in µs (SDK default: 100ms)
-    unsigned int cycleMinTime = 0;   // 0 = unused (only for random transfer mode)
-    unsigned int targetProfileLimitTime = 0;  // 0=SelfProfile (stable), >0=TargetProfile (experimental, LimitCycleTime µs)
-    PcmOutputMode pcmOutputMode = PcmOutputMode::AUTO;
-    unsigned int dacStabilizationMs = DirettaBuffer::DAC_STABILIZATION_MS;
-    unsigned int onlineWaitMs = DirettaBuffer::ONLINE_WAIT_MS;
-    unsigned int formatSwitchDelayMs = DirettaBuffer::FORMAT_SWITCH_DELAY_MS;
-    int cpuAudio = -1;   // CPU core for SDK sending thread (-1 = no pinning)
-    int cpuOther = -1;   // CPU core for SDK other thread (-1 = no pinning)
-};
-
-//=============================================================================
 // DirettaSync - Main Class
 //=============================================================================
 
@@ -559,7 +531,7 @@ private:
     void beginReconfigure();
     void endReconfigure();
 
-    void applyTransferMode(DirettaTransferMode mode, ACQUA::Clock cycleTime);
+    void applyTransferMode(TransferMode mode, ACQUA::Clock cycleTime);
     unsigned int calculateCycleTime(uint32_t sampleRate, int channels, int bitsPerSample);
     void requestShutdownSilence(int buffers);
     bool waitForOnline(unsigned int timeoutMs);

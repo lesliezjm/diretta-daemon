@@ -51,17 +51,6 @@ bool setRealtimePriority(int priority = 50) {
     return true;
 }
 
-const char* pcmOutputModeName(PcmOutputMode mode) {
-    switch (mode) {
-        case PcmOutputMode::AUTO: return "auto";
-        case PcmOutputMode::FORCE_16: return "force16";
-        case PcmOutputMode::FORCE_24: return "force24";
-        case PcmOutputMode::FORCE_32: return "force32";
-        case PcmOutputMode::PREFER_32: return "prefer32";
-    }
-    return "auto";
-}
-
 DIRETTA::FormatID pcmFormatIdForBits(int bits) {
     switch (bits) {
         case 16: return DIRETTA::FormatID::FMT_PCM_SIGNED_16;
@@ -199,7 +188,7 @@ void DirettaSync::disable() {
 }
 
 bool DirettaSync::openSDK() {
-    ACQUA::Clock infoCycle = ACQUA::Clock::MicroSeconds(m_config.infoCycle);
+    ACQUA::Clock infoCycle = ACQUA::Clock::MicroSeconds(m_config.infoCycleUs);
 
     int threadMode = m_config.threadMode;
     if (m_config.cpuAudio >= 0) {
@@ -2170,44 +2159,44 @@ bool DirettaSync::waitForOnline(unsigned int timeoutMs) {
     return true;
 }
 
-void DirettaSync::applyTransferMode(DirettaTransferMode mode, ACQUA::Clock cycleTime) {
+void DirettaSync::applyTransferMode(TransferMode mode, ACQUA::Clock cycleTime) {
     // Resolve AUTO mode
-    DirettaTransferMode effectiveMode = mode;
-    if (mode == DirettaTransferMode::AUTO) {
+    TransferMode effectiveMode = mode;
+    if (mode == TransferMode::AUTO) {
         if (m_isLowBitrate.load(std::memory_order_acquire) ||
             m_isDsdMode.load(std::memory_order_acquire)) {
-            effectiveMode = DirettaTransferMode::VAR_AUTO;
+            effectiveMode = TransferMode::VAR_AUTO;
         } else {
-            effectiveMode = DirettaTransferMode::VAR_MAX;
+            effectiveMode = TransferMode::VAR_MAX;
         }
     }
 
     // TargetProfile path: use ProfileMaker for target-adaptive profile
-    if (m_config.targetProfileLimitTime > 0) {
-        ACQUA::Clock limitCycle = ACQUA::Clock::MicroSeconds(m_config.targetProfileLimitTime);
+    if (m_config.targetProfileLimitTimeUs > 0) {
+        ACQUA::Clock limitCycle = ACQUA::Clock::MicroSeconds(m_config.targetProfileLimitTimeUs);
         auto pm = getProfileMaker(limitCycle);
 
         switch (effectiveMode) {
-            case DirettaTransferMode::FIX_AUTO:
-                DIRETTA_LOG("Using TargetProfile FixAuto (limit=" << m_config.targetProfileLimitTime << "us)");
+            case TransferMode::FIX_AUTO:
+                DIRETTA_LOG("Using TargetProfile FixAuto (limit=" << m_config.targetProfileLimitTimeUs << "us)");
                 pm.configTransferFixAuto(cycleTime);
                 break;
-            case DirettaTransferMode::RANDOM: {
-                ACQUA::Clock minCycle = (m_config.cycleMinTime > 0)
-                    ? ACQUA::Clock::MicroSeconds(m_config.cycleMinTime)
+            case TransferMode::RANDOM: {
+                ACQUA::Clock minCycle = (m_config.cycleMinTimeUs > 0)
+                    ? ACQUA::Clock::MicroSeconds(m_config.cycleMinTimeUs)
                     : ACQUA::Clock::MicroSeconds(333);
-                DIRETTA_LOG("Using TargetProfile Random (limit=" << m_config.targetProfileLimitTime
-                            << "us, min=" << m_config.cycleMinTime << "us)");
+                DIRETTA_LOG("Using TargetProfile Random (limit=" << m_config.targetProfileLimitTimeUs
+                            << "us, min=" << m_config.cycleMinTimeUs << "us)");
                 pm.configTransferRandom(minCycle, cycleTime, 1);
                 break;
             }
-            case DirettaTransferMode::VAR_MAX:
-                DIRETTA_LOG("Using TargetProfile VarMax (limit=" << m_config.targetProfileLimitTime << "us)");
+            case TransferMode::VAR_MAX:
+                DIRETTA_LOG("Using TargetProfile VarMax (limit=" << m_config.targetProfileLimitTimeUs << "us)");
                 pm.configTransferSizeMax();
                 break;
-            case DirettaTransferMode::VAR_AUTO:
+            case TransferMode::VAR_AUTO:
             default:
-                DIRETTA_LOG("Using TargetProfile VarAuto (limit=" << m_config.targetProfileLimitTime << "us)");
+                DIRETTA_LOG("Using TargetProfile VarAuto (limit=" << m_config.targetProfileLimitTimeUs << "us)");
                 pm.configTransferVarAuto(cycleTime);
                 break;
         }
@@ -2218,23 +2207,23 @@ void DirettaSync::applyTransferMode(DirettaTransferMode mode, ACQUA::Clock cycle
 
     // SelfProfile path: direct Sync calls (no target adaptation)
     switch (effectiveMode) {
-        case DirettaTransferMode::FIX_AUTO:
+        case TransferMode::FIX_AUTO:
             DIRETTA_LOG("Using FixAuto");
             configTransferFixAuto(cycleTime);
             break;
-        case DirettaTransferMode::VAR_AUTO:
+        case TransferMode::VAR_AUTO:
             DIRETTA_LOG("Using VarAuto");
             configTransferVarAuto(cycleTime);
             break;
-        case DirettaTransferMode::RANDOM: {
-            ACQUA::Clock minCycle = (m_config.cycleMinTime > 0)
-                ? ACQUA::Clock::MicroSeconds(m_config.cycleMinTime)
+        case TransferMode::RANDOM: {
+            ACQUA::Clock minCycle = (m_config.cycleMinTimeUs > 0)
+                ? ACQUA::Clock::MicroSeconds(m_config.cycleMinTimeUs)
                 : ACQUA::Clock::MicroSeconds(333);
-            DIRETTA_LOG("Using Random (min=" << m_config.cycleMinTime << "us, max=" << cycleTime.getMicroSeconds() << "us)");
+            DIRETTA_LOG("Using Random (min=" << m_config.cycleMinTimeUs << "us, max=" << cycleTime.getMicroSeconds() << "us)");
             configTransferRandom(minCycle, cycleTime, 1);
             break;
         }
-        case DirettaTransferMode::VAR_MAX:
+        case TransferMode::VAR_MAX:
         default:
             DIRETTA_LOG("Using VarMax");
             configTransferVarMax(cycleTime);
@@ -2244,7 +2233,7 @@ void DirettaSync::applyTransferMode(DirettaTransferMode mode, ACQUA::Clock cycle
 
 unsigned int DirettaSync::calculateCycleTime(uint32_t sampleRate, int channels, int bitsPerSample) {
     if (!m_config.cycleTimeAuto || !m_calculator) {
-        return m_config.cycleTime;
+        return m_config.cycleTimeUs;
     }
     return m_calculator->calculate(sampleRate, channels, bitsPerSample);
 }

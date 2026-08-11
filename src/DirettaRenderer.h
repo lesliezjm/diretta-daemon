@@ -17,38 +17,18 @@
 #include <chrono>
 #include <iostream>
 
+#include "DirettaConfig.h"
+
 // Forward declarations
 class AudioEngine;
 class DirettaSync;
 struct AudioFormat;
-struct DirettaConfig;
 
 #include "IPCServer.h"
 
 class DirettaRenderer {
 public:
-    struct Config {
-        std::string socketPath = "/tmp/diretta-renderer.sock";
-        bool gaplessEnabled = true;
-        int targetIndex = -1;  // -1 = interactive, >= 0 = specific
-        std::string networkInterface;  // Empty = auto-detect
-
-        // Advanced Diretta SDK settings (-1 = use default)
-        int threadMode = -1;       // SDK THRED_MODE bitmask (default: 1 = CRITICAL)
-        int cycleTime = -1;        // Cycle time in µs (default: 2620, auto-calculated)
-        int infoCycle = -1;        // Info packet cycle in µs (default: 100000 = 100ms)
-        int cycleMinTime = -1;     // Min cycle time in µs (default: unused, random mode only)
-        std::string transferMode;  // Transfer mode: auto|varmax|varauto|fixauto|random
-        std::string pcmOutputMode = "auto";  // PCM diagnostic mode: auto|force16|force24|force32|prefer32
-        int mtu = -1;             // MTU override in bytes (default: auto-detect)
-        int targetProfileLimitTime = -1;  // 0=SelfProfile (stable, default), >0=TargetProfile limit in µs (experimental)
-
-        // CPU affinity (-1 = no pinning, default)
-        int cpuAudio = -1;        // Core for DirettaSync worker thread
-        int cpuOther = -1;        // Core for decode/IPC/position/logging threads
-
-        Config();
-    };
+    using Config = RendererApplicationConfig;
 
     DirettaRenderer(const Config& config);
     ~DirettaRenderer();
@@ -88,7 +68,6 @@ private:
 
     // Configuration
     Config m_config;
-    std::unique_ptr<struct DirettaConfig> m_syncConfig;
 
     // Components
     std::unique_ptr<IPCServer> m_ipc;

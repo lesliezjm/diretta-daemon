@@ -54,22 +54,6 @@ namespace FlowControl {
 
 static constexpr int IDLE_RELEASE_TIMEOUT_S = 5;
 
-static PcmOutputMode parsePcmOutputMode(const std::string& mode) {
-    if (mode.empty() || mode == "auto") return PcmOutputMode::AUTO;
-    if (mode == "force16") return PcmOutputMode::FORCE_16;
-    if (mode == "force24") return PcmOutputMode::FORCE_24;
-    if (mode == "force32") return PcmOutputMode::FORCE_32;
-    if (mode == "prefer32") return PcmOutputMode::PREFER_32;
-    return PcmOutputMode::AUTO;
-}
-
-//=============================================================================
-// Config
-//=============================================================================
-
-DirettaRenderer::Config::Config() {
-}
-
 //=============================================================================
 // Constructor / Destructor
 //=============================================================================
@@ -362,62 +346,23 @@ bool DirettaRenderer::start(std::atomic<bool>* stopSignal) {
         m_direttaSync = std::make_unique<DirettaSync>();
         m_direttaSync->setTargetIndex(m_config.targetIndex);
 
-        // Build sync config (used by selectTarget and startup enable)
-        m_syncConfig = std::make_unique<DirettaConfig>();
-        if (m_config.threadMode >= 0)
-            m_syncConfig->threadMode = m_config.threadMode;
-        if (m_config.cycleTime >= 0) {
-            m_syncConfig->cycleTime = static_cast<unsigned int>(m_config.cycleTime);
-            m_syncConfig->cycleTimeAuto = false;
-        }
-        if (m_config.infoCycle >= 0)
-            m_syncConfig->infoCycle = static_cast<unsigned int>(m_config.infoCycle);
-        if (m_config.cycleMinTime >= 0)
-            m_syncConfig->cycleMinTime = static_cast<unsigned int>(m_config.cycleMinTime);
-        if (m_config.mtu >= 0)
-            m_syncConfig->mtu = static_cast<unsigned int>(m_config.mtu);
-        if (!m_config.transferMode.empty()) {
-            if (m_config.transferMode == "varmax")
-                m_syncConfig->transferMode = DirettaTransferMode::VAR_MAX;
-            else if (m_config.transferMode == "varauto")
-                m_syncConfig->transferMode = DirettaTransferMode::VAR_AUTO;
-            else if (m_config.transferMode == "fixauto")
-                m_syncConfig->transferMode = DirettaTransferMode::FIX_AUTO;
-            else if (m_config.transferMode == "random")
-                m_syncConfig->transferMode = DirettaTransferMode::RANDOM;
-            else
-                m_syncConfig->transferMode = DirettaTransferMode::AUTO;
-        }
-        if (m_config.targetProfileLimitTime >= 0)
-            m_syncConfig->targetProfileLimitTime = static_cast<unsigned int>(m_config.targetProfileLimitTime);
-        m_syncConfig->pcmOutputMode = parsePcmOutputMode(m_config.pcmOutputMode);
-        if (m_config.cpuAudio >= 0)
-            m_syncConfig->cpuAudio = m_config.cpuAudio;
-        if (m_config.cpuOther >= 0)
-            m_syncConfig->cpuOther = m_config.cpuOther;
+        const DirettaConfig& syncConfig = m_config.diretta;
 
         // Log non-default SDK settings
-        if (m_config.threadMode >= 0)
-            std::cout << "[DirettaRenderer] Thread mode: " << m_syncConfig->threadMode << std::endl;
-        if (m_config.cycleTime >= 0)
-            std::cout << "[DirettaRenderer] Cycle time: " << m_syncConfig->cycleTime << " us (auto disabled)" << std::endl;
-        if (m_config.infoCycle >= 0)
-            std::cout << "[DirettaRenderer] Info cycle: " << m_syncConfig->infoCycle << " us" << std::endl;
-        if (m_config.cycleMinTime >= 0)
-            std::cout << "[DirettaRenderer] Cycle min time: " << m_syncConfig->cycleMinTime << " us" << std::endl;
-        if (!m_config.transferMode.empty())
-            std::cout << "[DirettaRenderer] Transfer mode: " << m_config.transferMode << std::endl;
-        if (m_config.mtu >= 0)
-            std::cout << "[DirettaRenderer] MTU override: " << m_syncConfig->mtu << std::endl;
-        if (m_config.targetProfileLimitTime >= 0)
-            std::cout << "[DirettaRenderer] Target profile limit: " << m_syncConfig->targetProfileLimitTime
-                      << " us (" << (m_syncConfig->targetProfileLimitTime > 0 ? "TargetProfile" : "SelfProfile") << ")" << std::endl;
-        if (m_config.pcmOutputMode != "auto")
-            std::cout << "[DirettaRenderer] PCM output mode: " << m_config.pcmOutputMode << std::endl;
-        if (m_config.cpuAudio >= 0)
-            std::cout << "[DirettaRenderer] CPU audio (Diretta worker): core " << m_config.cpuAudio << std::endl;
-        if (m_config.cpuOther >= 0)
-            std::cout << "[DirettaRenderer] CPU other (decode/IPC): core " << m_config.cpuOther << std::endl;
+        std::cout << "[DirettaRenderer] Thread mode: " << syncConfig.threadMode << std::endl;
+        std::cout << "[DirettaRenderer] Cycle time: " << syncConfig.cycleTimeUs
+                  << " us (" << (syncConfig.cycleTimeAuto ? "auto" : "override") << ")" << std::endl;
+        std::cout << "[DirettaRenderer] Info cycle: " << syncConfig.infoCycleUs << " us" << std::endl;
+        std::cout << "[DirettaRenderer] Cycle min time: " << syncConfig.cycleMinTimeUs << " us" << std::endl;
+        std::cout << "[DirettaRenderer] Transfer mode: " << transferModeName(syncConfig.transferMode) << std::endl;
+        std::cout << "[DirettaRenderer] MTU override: " << syncConfig.mtu << std::endl;
+        std::cout << "[DirettaRenderer] Target profile limit: " << syncConfig.targetProfileLimitTimeUs
+                  << " us (" << (syncConfig.targetProfileLimitTimeUs > 0 ? "TargetProfile" : "SelfProfile") << ")" << std::endl;
+        std::cout << "[DirettaRenderer] PCM output mode: " << pcmOutputModeName(syncConfig.pcmOutputMode) << std::endl;
+        if (syncConfig.cpuAudio >= 0)
+            std::cout << "[DirettaRenderer] CPU audio (Diretta worker): core " << syncConfig.cpuAudio << std::endl;
+        if (syncConfig.cpuOther >= 0)
+            std::cout << "[DirettaRenderer] CPU other (decode/IPC): core " << syncConfig.cpuOther << std::endl;
 
         // If target specified at startup, enable immediately (backward compat)
         // Otherwise, daemon starts idle — use select_target via IPC
@@ -874,7 +819,7 @@ bool DirettaRenderer::selectTarget(int targetIndex, std::atomic<bool>* stopSigna
 
     m_direttaSync->setTargetIndex(targetIndex);
 
-    if (!m_direttaSync->enable(*m_syncConfig, stopSignal)) {
+    if (!m_direttaSync->enable(m_config.diretta, stopSignal)) {
         std::cerr << "[DirettaRenderer] Failed to enable target #" << (targetIndex + 1) << std::endl;
         return false;
     }
@@ -887,10 +832,10 @@ bool DirettaRenderer::selectTarget(int targetIndex, std::atomic<bool>* stopSigna
         AudioFormat warmupFmt;
         warmupFmt.sampleRate = 44100;
         warmupFmt.bitDepth = 16;
-        if (m_config.pcmOutputMode == "force24") {
+        if (m_config.diretta.pcmOutputMode == PcmOutputMode::FORCE_24) {
             warmupFmt.bitDepth = 24;
-        } else if (m_config.pcmOutputMode == "force32" ||
-                   m_config.pcmOutputMode == "prefer32") {
+        } else if (m_config.diretta.pcmOutputMode == PcmOutputMode::FORCE_32 ||
+                   m_config.diretta.pcmOutputMode == PcmOutputMode::PREFER_32) {
             warmupFmt.bitDepth = 32;
         }
         warmupFmt.channels = 2;
@@ -951,7 +896,7 @@ void DirettaRenderer::stop() {
 //=============================================================================
 
 void DirettaRenderer::audioThreadFunc() {
-    if (m_config.cpuOther >= 0) pinThreadToCore(m_config.cpuOther, "Audio Thread");
+    if (m_config.diretta.cpuOther >= 0) pinThreadToCore(m_config.diretta.cpuOther, "Audio Thread");
     DEBUG_LOG("[Audio Thread] Started");
 
     // Buffer-level flow control thresholds (like MPD's Delay() approach)
@@ -1080,7 +1025,7 @@ void DirettaRenderer::audioThreadFunc() {
 }
 
 void DirettaRenderer::positionThreadFunc() {
-    if (m_config.cpuOther >= 0) pinThreadToCore(m_config.cpuOther, "Position Thread");
+    if (m_config.diretta.cpuOther >= 0) pinThreadToCore(m_config.diretta.cpuOther, "Position Thread");
     DEBUG_LOG("[Position Thread] Started");
 
     while (m_running) {
