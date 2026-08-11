@@ -9,10 +9,83 @@
 #include "DirettaSync.h"
 #include <stdexcept>
 #include <iomanip>
+#include <limits>
+#include <list>
 #include <pthread.h>
 #include <sched.h>
 
 namespace {
+
+class SdkDeviceSettingsBackend final : public DeviceSettingsBackend {
+public:
+    SdkDeviceSettingsBackend(DIRETTA::Find& finder, const ACQUA::IPAddress& address)
+        : m_finder(finder), m_address(address) {}
+
+    std::vector<DeviceSetting> read(DeviceSettingScope scope, bool defaults) override {
+        m_lastError.clear();
+        std::list<DIRETTA::Find::TargetSettingInfo> info;
+        const bool ok = scope == DeviceSettingScope::TARGET
+            ? m_finder.TargetSetting(m_address, info, defaults)
+            : m_finder.SinkSetting(m_address, info, defaults);
+        if (!ok) {
+            m_lastError = std::string("SDK ") + deviceSettingScopeName(scope) +
+                          " settings read failed";
+            return {};
+        }
+
+        std::vector<DeviceSetting> settings;
+        settings.reserve(info.size());
+        std::uint16_t index = 0;
+        for (const auto& sdkSetting : info) {
+            SdkDeviceSettingRecord record;
+            record.sdkType = static_cast<int>(sdkSetting.Type);
+            record.label = sdkSetting.Label;
+            record.str = sdkSetting.Str;
+            record.select = sdkSetting.Select;
+            record.value = sdkSetting.Val;
+            record.minimum = sdkSetting.Min;
+            record.maximum = sdkSetting.Max;
+            record.defaultValue = sdkSetting.Def;
+            settings.push_back(deviceSettingFromSdkRecord(index, record));
+            if (index != std::numeric_limits<std::uint16_t>::max()) ++index;
+        }
+        return settings;
+    }
+
+    std::string lastError() const override { return m_lastError; }
+
+    bool setString(DeviceSettingScope scope, std::uint16_t index,
+                   const std::string& value) override {
+        return scope == DeviceSettingScope::TARGET
+            ? m_finder.setTargetSetting(m_address, index, value)
+            : m_finder.setSinkSetting(m_address, index, value);
+    }
+
+    bool setValue(DeviceSettingScope scope, std::uint16_t index,
+                  std::uint16_t value) override {
+        return scope == DeviceSettingScope::TARGET
+            ? m_finder.setTargetSetting(m_address, index, value)
+            : m_finder.setSinkSetting(m_address, index, value);
+    }
+
+    bool setCombined(DeviceSettingScope scope, std::uint16_t index,
+                     const std::string& value, std::uint16_t number) override {
+        return scope == DeviceSettingScope::TARGET
+            ? m_finder.setTargetSetting(m_address, index, value, number)
+            : m_finder.setSinkSetting(m_address, index, value, number);
+    }
+
+    bool finalize(DeviceSettingScope scope, bool commit) override {
+        return scope == DeviceSettingScope::TARGET
+            ? m_finder.TargetSettingFinale(m_address, commit)
+            : m_finder.SinkSettingFinale(m_address, commit);
+    }
+
+private:
+    DIRETTA::Find& m_finder;
+    ACQUA::IPAddress m_address;
+    std::string m_lastError;
+};
 
 // G1: Interruptible wait helper for format transitions
 // Uses condition variable instead of sleep_for to allow shutdown interruption
@@ -205,6 +278,101 @@ DirettaSync::DirettaSync() {
 DirettaSync::~DirettaSync() {
     disable();
     DIRETTA_LOG("Destroyed");
+}
+
+namespace {
+
+DeviceSettingsTarget selectedDeviceSettingsTarget(bool selected,
+                                                  const ACQUA::IPAddress& address,
+                                                  const std::string& name,
+                                                  const std::string& output) {
+    DeviceSettingsTarget target;
+    target.selected = selected;
+    target.name = name;
+    target.output = output;
+    target.address = address.get_full_str();
+    return target;
+}
+
+DeviceSettingsReadResult deviceSettingsReadError(DeviceSettingScope scope,
+                                                 const DeviceSettingsTarget& target,
+                                                 const std::string& message) {
+    DeviceSettingsReadResult result;
+    result.scope = scope;
+    result.target = target;
+    result.errorCode = "device_settings_unavailable";
+    result.error = message;
+    return result;
+}
+
+DeviceSettingsApplyResult deviceSettingsApplyError(DeviceSettingScope scope,
+                                                   const DeviceSettingsTarget& target,
+                                                   const std::string& message) {
+    DeviceSettingsApplyResult result;
+    result.scope = scope;
+    result.target = target;
+    result.errorCode = "device_settings_unavailable";
+    result.error = message;
+    return result;
+}
+
+}  // namespace
+
+DeviceSettingsReadResult DirettaSync::readDeviceSettings(DeviceSettingScope scope,
+                                                         bool defaults) {
+    const bool selected = m_enabled.load(std::memory_order_acquire) &&
+                          !m_targetAddress.is_empty_address();
+    const DeviceSettingsTarget target = selectedDeviceSettingsTarget(
+        selected, m_targetAddress, m_targetName, m_targetOutput);
+    if (!selected) {
+        DeviceSettingsAdapter adapter(nullptr, target);
+        return adapter.read(scope, defaults);
+    }
+
+    DIRETTA::Find::Setting findSettings;
+    findSettings.Loopback = false;
+    findSettings.ProductID = 0;
+    findSettings.Name = m_config.rendererName;
+    findSettings.MyID = 0;
+    DIRETTA::Find finder(findSettings);
+    if (!finder.open()) {
+        return deviceSettingsReadError(scope, target, "SDK finder could not open");
+    }
+
+    SdkDeviceSettingsBackend backend(finder, m_targetAddress);
+    DeviceSettingsAdapter adapter(&backend, target);
+    DeviceSettingsReadResult result = adapter.read(scope, defaults);
+    finder.close();
+    return result;
+}
+
+DeviceSettingsApplyResult DirettaSync::applyDeviceSettings(
+    DeviceSettingScope scope, const std::string& baselineHash,
+    const std::vector<DeviceSettingChange>& changes) {
+    const bool selected = m_enabled.load(std::memory_order_acquire) &&
+                          !m_targetAddress.is_empty_address();
+    const DeviceSettingsTarget target = selectedDeviceSettingsTarget(
+        selected, m_targetAddress, m_targetName, m_targetOutput);
+    if (!selected) {
+        DeviceSettingsAdapter adapter(nullptr, target);
+        return adapter.apply(scope, baselineHash, changes);
+    }
+
+    DIRETTA::Find::Setting findSettings;
+    findSettings.Loopback = false;
+    findSettings.ProductID = 0;
+    findSettings.Name = m_config.rendererName;
+    findSettings.MyID = 0;
+    DIRETTA::Find finder(findSettings);
+    if (!finder.open()) {
+        return deviceSettingsApplyError(scope, target, "SDK finder could not open");
+    }
+
+    SdkDeviceSettingsBackend backend(finder, m_targetAddress);
+    DeviceSettingsAdapter adapter(&backend, target);
+    DeviceSettingsApplyResult result = adapter.apply(scope, baselineHash, changes);
+    finder.close();
+    return result;
 }
 
 void DirettaSync::statusUpdate() {

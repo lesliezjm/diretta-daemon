@@ -11,6 +11,7 @@
 
 #include "DirettaRingBuffer.h"
 #include "DirettaConfig.h"
+#include "DirettaDeviceSettings.h"
 #include "DirettaStatus.h"
 
 #include <Sync.hpp>
@@ -393,6 +394,11 @@ public:
         return readback;
     }
     DirettaStatusSnapshot getStatusSnapshot() const { return m_statusStore.snapshot(); }
+
+    DeviceSettingsReadResult readDeviceSettings(DeviceSettingScope scope, bool defaults);
+    DeviceSettingsApplyResult applyDeviceSettings(
+        DeviceSettingScope scope, const std::string& baselineHash,
+        const std::vector<DeviceSettingChange>& changes);
 
     //=========================================================================
     // Playback Control
