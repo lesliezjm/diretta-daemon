@@ -157,6 +157,11 @@ $(info )
 # Diretta SDK Auto-Detection and Release Baseline
 # ============================================
 
+# The standalone diagnostics test has no SDK or daemon dependencies. Keep its
+# host-only build usable on development machines without the SDK installed.
+DIAGNOSTICS_ONLY_TEST := $(filter bin/test_diretta_diagnostics,$(MAKECMDGOALS))
+ifeq ($(DIAGNOSTICS_ONLY_TEST),)
+
 # Phase 1 is intentionally a build-time baseline only.  No SDK 149 runtime
 # options are enabled here; changing the SDK must not silently change daemon
 # behaviour.
@@ -286,6 +291,8 @@ CXXFLAGS += -DDIRETTA_DAEMON_VERSION=\"$(DAEMON_VERSION)\"
 $(info ✓ SDK validation passed)
 $(info ✓ SDK package: $(SDK_PACKAGE_VERSION), ReleaseNo: $(SDK_RELEASE))
 $(info )
+
+endif
 
 # ============================================
 # Paths and Libraries
@@ -611,6 +618,10 @@ bin/test_ipc_device_settings: tests/test_ipc_device_settings.cpp src/IPCServer.c
 	@echo "Building host-only device settings IPC tests..."
 	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_ipc_device_settings.cpp src/IPCServer.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp -o $@
 
+bin/test_diretta_diagnostics: tests/test_diretta_diagnostics.cpp src/DirettaDiagnostics.cpp src/DirettaDiagnostics.h Makefile | $(BINDIR)
+	@echo "Building host-only Diretta diagnostics tests..."
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_diretta_diagnostics.cpp src/DirettaDiagnostics.cpp -o $@
+
 TEST_TARGET = $(BINDIR)/test_audio_memory
 TEST_SOURCES = $(SRCDIR)/test_audio_memory.cpp
 TEST_OBJECTS = $(TEST_SOURCES:$(SRCDIR)/%.cpp=$(OBJDIR)/%.o)
@@ -623,7 +634,8 @@ FOCUSED_TEST_TARGETS = \
 	$(BINDIR)/test_diretta_status \
 	$(BINDIR)/test_ipc_config \
 	$(BINDIR)/test_device_settings \
-	$(BINDIR)/test_ipc_device_settings
+	$(BINDIR)/test_ipc_device_settings \
+	$(BINDIR)/test_diretta_diagnostics
 
 test: $(FOCUSED_TEST_TARGETS) $(TEST_TARGET)
 	@set -eu; \

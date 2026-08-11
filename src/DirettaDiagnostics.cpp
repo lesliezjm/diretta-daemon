@@ -1,0 +1,147 @@
+#include "DirettaDiagnostics.h"
+
+DirettaDiagnostics::DirettaDiagnostics() noexcept {
+    for (std::atomic<uint64_t>& bucket : latencyHistogram_) {
+        bucket.store(0, std::memory_order_relaxed);
+    }
+}
+
+void DirettaDiagnostics::recordStreamCallback(uint64_t durationUs) noexcept {
+    streamCallbacks_.fetch_add(1, std::memory_order_relaxed);
+    latencyHistogram_[bucketFor(durationUs)].fetch_add(1, std::memory_order_relaxed);
+
+    uint64_t currentMaximum = maxCallbackUs_.load(std::memory_order_relaxed);
+    while (currentMaximum < durationUs &&
+           !maxCallbackUs_.compare_exchange_weak(
+               currentMaximum, durationUs, std::memory_order_relaxed,
+               std::memory_order_relaxed)) {
+    }
+
+    advanceSequence();
+}
+
+void DirettaDiagnostics::recordPush(uint64_t bytes) noexcept {
+    pushes_.fetch_add(1, std::memory_order_relaxed);
+    bytesSent_.fetch_add(bytes, std::memory_order_relaxed);
+    advanceSequence();
+}
+
+void DirettaDiagnostics::recordUnderrun() noexcept {
+    underruns_.fetch_add(1, std::memory_order_relaxed);
+    advanceSequence();
+}
+
+void DirettaDiagnostics::recordRebufferEntry() noexcept {
+    rebufferEntries_.fetch_add(1, std::memory_order_relaxed);
+    advanceSequence();
+}
+
+void DirettaDiagnostics::recordReconnect() noexcept {
+    reconnects_.fetch_add(1, std::memory_order_relaxed);
+    advanceSequence();
+}
+
+void DirettaDiagnostics::recordSdkError() noexcept {
+    sdkErrors_.fetch_add(1, std::memory_order_relaxed);
+    advanceSequence();
+}
+
+void DirettaDiagnostics::setRuntime(uint64_t latencyUs,
+                                    uint32_t bufferLevelPermille,
+                                    bool online) noexcept {
+    if (bufferLevelPermille > 1000) {
+        bufferLevelPermille = 1000;
+    }
+
+    latencyUs_.store(latencyUs, std::memory_order_relaxed);
+    bufferLevelPermille_.store(bufferLevelPermille, std::memory_order_relaxed);
+    online_.store(online, std::memory_order_relaxed);
+    advanceSequence();
+}
+
+DiagnosticCounters DirettaDiagnostics::snapshot() const noexcept {
+    DiagnosticCounters result;
+    result.streamCallbacks = streamCallbacks_.load(std::memory_order_relaxed);
+    result.pushes = pushes_.load(std::memory_order_relaxed);
+    result.underruns = underruns_.load(std::memory_order_relaxed);
+    result.rebufferEntries = rebufferEntries_.load(std::memory_order_relaxed);
+    result.reconnects = reconnects_.load(std::memory_order_relaxed);
+    result.sdkErrors = sdkErrors_.load(std::memory_order_relaxed);
+    result.bytesSent = bytesSent_.load(std::memory_order_relaxed);
+    result.maxCallbackUs = maxCallbackUs_.load(std::memory_order_relaxed);
+    result.latencyUs = latencyUs_.load(std::memory_order_relaxed);
+    result.bufferLevelPermille = bufferLevelPermille_.load(std::memory_order_relaxed);
+    result.online = online_.load(std::memory_order_relaxed);
+
+    std::array<uint64_t, kLatencyBucketCount> buckets{};
+    uint64_t sampleCount = 0;
+    for (std::size_t bucket = 0; bucket < kLatencyBucketCount; ++bucket) {
+        buckets[bucket] = latencyHistogram_[bucket].load(std::memory_order_relaxed);
+        sampleCount += buckets[bucket];
+    }
+
+    result.p50CallbackUs = percentile(buckets, sampleCount, 50);
+    result.p95CallbackUs = percentile(buckets, sampleCount, 95);
+    result.p99CallbackUs = percentile(buckets, sampleCount, 99);
+    result.sequence = sequence_.load(std::memory_order_acquire);
+    return result;
+}
+
+std::size_t DirettaDiagnostics::bucketFor(uint64_t durationUs) noexcept {
+    if (durationUs <= 1) {
+        return 0;
+    }
+
+    std::size_t bucket = 0;
+    uint64_t upperBound = 1;
+    while (bucket + 1 < kLatencyBucketCount && durationUs > upperBound) {
+        upperBound <<= 1;
+        ++bucket;
+    }
+    return bucket;
+}
+
+uint64_t DirettaDiagnostics::bucketUpperBound(std::size_t bucket) noexcept {
+    if (bucket >= kLatencyBucketCount - 1) {
+        return kMaxLatencyBucketUs;
+    }
+    return UINT64_C(1) << bucket;
+}
+
+uint64_t DirettaDiagnostics::nearestRank(uint64_t sampleCount,
+                                         uint64_t percentile) noexcept {
+    if (sampleCount == 0) {
+        return 0;
+    }
+
+    // Compute ceil(percentile * sampleCount / 100) without overflowing the
+    // 64-bit sample count for the largest supported counter value.
+    const uint64_t quotient = sampleCount / 100;
+    const uint64_t remainder = sampleCount % 100;
+    const uint64_t remainderProduct = remainder * percentile;
+    const uint64_t floorProduct = quotient * percentile + remainderProduct / 100;
+    return floorProduct + (remainderProduct % 100 != 0 ? 1 : 0);
+}
+
+uint64_t DirettaDiagnostics::percentile(
+    const std::array<uint64_t, kLatencyBucketCount>& buckets,
+    uint64_t sampleCount, uint64_t percentileValue) noexcept {
+    const uint64_t rank = nearestRank(sampleCount, percentileValue);
+    if (rank == 0) {
+        return 0;
+    }
+
+    uint64_t cumulative = 0;
+    for (std::size_t bucket = 0; bucket < kLatencyBucketCount; ++bucket) {
+        cumulative += buckets[bucket];
+        if (cumulative >= rank) {
+            return bucketUpperBound(bucket);
+        }
+    }
+
+    return kMaxLatencyBucketUs;
+}
+
+void DirettaDiagnostics::advanceSequence() noexcept {
+    sequence_.fetch_add(1, std::memory_order_release);
+}
