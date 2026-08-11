@@ -142,7 +142,7 @@ void testStrictRejection() {
     expectRejected({{"CPU_OTHER_RANGE", "9"}}, "other CPU range beyond online count", 8);
     expectRejected({{"TRANSFER_MODE", "variable"}}, "unknown transfer mode");
     expectRejected({{"PCM_OUTPUT_MODE", "force64"}}, "unknown PCM mode");
-    expectRejected({{"MS_MODE", "ms4"}}, "unknown MS mode");
+    expectRejected({{"MS_MODE_REQUEST", "ms4"}}, "unknown MS mode");
     expectRejected({{"UNKNOWN_KEY", "1"}}, "unknown configuration key");
     expectRejected({{"TRANSFER_MODE", "random"}, {"CYCLE_TIME", "10000"},
                     {"CYCLE_MIN_TIME", "10001"}}, "random minimum above cycle");
