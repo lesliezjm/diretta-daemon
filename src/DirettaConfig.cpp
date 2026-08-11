@@ -195,6 +195,31 @@ std::string msModeRequestName(MsModeRequest mode) {
     return "auto";
 }
 
+SyncOpenArguments makeSyncOpenArguments(const DirettaConfig& config) {
+    SyncOpenArguments args;
+    args.threadMode = config.threadMode;
+    args.infoCycleUs = config.infoCycleUs;
+    args.interfaceNo = 0;
+    args.rendererName = config.rendererName;
+    args.rendererId = 0;
+    args.cpuMain = config.cpuAudio;
+    args.cpuOther = config.cpuOther;
+    args.cpuOtherRange = config.cpuOtherRange;
+    args.msModeRequest = config.msModeRequest;
+    return args;
+}
+
+int sdkMsModeValue(MsModeRequest mode) {
+    switch (mode) {
+        case MsModeRequest::NONE: return 0;
+        case MsModeRequest::MS1: return 1;
+        case MsModeRequest::MS2: return 2;
+        case MsModeRequest::MS3: return 4;
+        case MsModeRequest::AUTO: return 5;
+    }
+    return 5;
+}
+
 std::string configValueSourceName(ConfigValueSource::Value source) {
     switch (source) {
         case ConfigValueSource::DAEMON_DEFAULT: return "daemon_default";

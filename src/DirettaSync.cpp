@@ -223,6 +223,7 @@ bool DirettaSync::enable(const DirettaConfig& config,
 
 void DirettaSync::disable() {
     DIRETTA_LOG("Disabling...");
+    markSdkReadbackOffline();
 
     // G1: Signal any pending format transition waits to wake up immediately
     {
@@ -250,19 +251,54 @@ void DirettaSync::disable() {
 }
 
 bool DirettaSync::openSDK() {
-    ACQUA::Clock infoCycle = ACQUA::Clock::MicroSeconds(m_config.infoCycleUs);
+    const SyncOpenArguments args = makeSyncOpenArguments(m_config);
+    const bool opened = DIRETTA::Sync::open(
+        static_cast<DIRETTA::Sync::THRED_MODE>(args.threadMode),
+        ACQUA::Clock::MicroSeconds(args.infoCycleUs),
+        args.interfaceNo,
+        args.rendererName,
+        args.rendererId,
+        args.cpuMain,
+        args.cpuOther,
+        args.cpuOtherRange,
+        static_cast<DIRETTA::Sync::MSMODE>(sdkMsModeValue(args.msModeRequest)));
 
-    int threadMode = m_config.threadMode;
-    if (m_config.cpuAudio >= 0) {
-        threadMode |= 16;  // OCCUPIED: ask SDK to pin its occupied thread.
-        DIRETTA_LOG("CPU affinity: SDK thread pinned to core " << m_config.cpuAudio
-                    << " (threadMode=" << threadMode << ")");
+    if (opened) {
+        captureSdkReadback(false);
+        DIRETTA_LOG("Opened SDK Sync name=" << args.rendererName
+                    << " threadMode=" << args.threadMode
+                    << " infoCycle=" << args.infoCycleUs << "us"
+                    << " cpuMain=" << args.cpuMain
+                    << " cpuOther=" << args.cpuOther
+                    << " cpuOtherRange=" << args.cpuOtherRange
+                    << " msRequest=" << msModeRequestName(args.msModeRequest));
     }
+    return opened;
+}
 
-    return DIRETTA::Sync::open(
-        DIRETTA::Sync::THRED_MODE(threadMode),
-        infoCycle, 0, "DirettaRenderer", 0x44525400,
-        m_config.cpuAudio, m_config.cpuOther, 0, DIRETTA::Sync::MSMODE_AUTO);
+void DirettaSync::captureSdkReadback(bool online) {
+    int cpuMain = -1;
+    int cpuOther = -1;
+    int cpuOtherRange = 0;
+    const DIRETTA::Sync::THRED_MODE mode = currentWorkMode(
+        cpuMain, cpuOther, cpuOtherRange);
+
+    m_effectiveThreadMode.store(static_cast<int>(mode), std::memory_order_release);
+    m_effectiveCpuMain.store(cpuMain, std::memory_order_release);
+    m_effectiveCpuOther.store(cpuOther, std::memory_order_release);
+    m_effectiveCpuOtherRange.store(cpuOtherRange, std::memory_order_release);
+
+    if (online && is_online()) {
+        m_effectiveMsMode.store(static_cast<int>(is_MSmode()),
+                                std::memory_order_release);
+        m_msModeAvailable.store(true, std::memory_order_release);
+    } else {
+        markSdkReadbackOffline();
+    }
+}
+
+void DirettaSync::markSdkReadbackOffline() {
+    m_msModeAvailable.store(false, std::memory_order_release);
 }
 
 bool DirettaSync::openSyncConnection() {
@@ -312,8 +348,8 @@ bool DirettaSync::discoverTarget(std::atomic<bool>* stopSignal) {
         DIRETTA::Find::Setting findSettings;
         findSettings.Loopback = false;
         findSettings.ProductID = 0;
-        findSettings.Name = "DirettaRenderer";
-        findSettings.MyID = 0x44525400;
+        findSettings.Name = m_config.rendererName;
+        findSettings.MyID = 0;
 
         DIRETTA::Find find(findSettings);
         if (!find.open()) {
@@ -451,8 +487,8 @@ bool DirettaSync::rediscoverSelectedTarget() {
     DIRETTA::Find::Setting findSettings;
     findSettings.Loopback = false;
     findSettings.ProductID = 0;
-    findSettings.Name = "DirettaRenderer";
-    findSettings.MyID = 0x44525400;
+    findSettings.Name = m_config.rendererName;
+    findSettings.MyID = 0;
 
     DIRETTA::Find find(findSettings);
     if (!find.open()) {
@@ -986,6 +1022,11 @@ bool DirettaSync::open(const AudioFormat& format) {
         return false;
     }
 
+    // Read the SDK's current work mode and MS mode only after the target is
+    // online.  SDK149.8 documents that is_MSmode() returns MSMODE_NONE while
+    // offline, which is not a valid effective readback for that state.
+    captureSdkReadback(true);
+
     m_postOnlineDelayDone = false;
     m_stabilizationCount = 0;
 
@@ -1037,6 +1078,7 @@ void DirettaSync::close() {
 
     stop();
     disconnect(true);  // Wait for proper disconnection before returning
+    markSdkReadbackOffline();
 
     // SDK 149: Close SDK completely to allow clean reopen on next track
     DIRETTA::Sync::close();
@@ -1134,6 +1176,7 @@ bool DirettaSync::reconnectSelectedTarget() {
 
 void DirettaSync::resetFailedConnection(const char* reason) {
     DIRETTA_LOG("Resetting failed connection: " << reason);
+    markSdkReadbackOffline();
 
     m_openAbortRequested.store(true, std::memory_order_release);
     m_transitionWakeup.store(true, std::memory_order_release);
@@ -1177,6 +1220,7 @@ bool DirettaSync::reopenForFormatChange() {
 
     stop();
     disconnect(true);
+    markSdkReadbackOffline();
 
     // CRITICAL: Stop worker thread BEFORE closing SDK to prevent use-after-free
     joinWorkerWithTimeout(1000);

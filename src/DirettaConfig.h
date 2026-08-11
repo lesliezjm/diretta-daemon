@@ -2,6 +2,7 @@
 #define DIRETTA_CONFIG_H
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 #include <map>
@@ -65,6 +66,33 @@ struct DirettaConfig {
     unsigned int dacStabilizationMs = 100;
     unsigned int onlineWaitMs = 2000;
     unsigned int formatSwitchDelayMs = 800;
+};
+
+// The SDK-facing open arguments stay independent of the SDK headers so the
+// parser and adapter tests can verify the complete call without linking the
+// host library.
+struct SyncOpenArguments {
+    int threadMode = 0;
+    unsigned int infoCycleUs = 0;
+    std::uint16_t interfaceNo = 0;
+    std::string rendererName;
+    std::uint64_t rendererId = 0;
+    int cpuMain = -1;
+    int cpuOther = -1;
+    int cpuOtherRange = 0;
+    MsModeRequest msModeRequest = MsModeRequest::AUTO;
+};
+
+SyncOpenArguments makeSyncOpenArguments(const DirettaConfig& config);
+int sdkMsModeValue(MsModeRequest mode);
+
+struct SyncReadback {
+    int currentThreadMode = 0;
+    int cpuMain = -1;
+    int cpuOther = -1;
+    int cpuOtherRange = 0;
+    int msModeEffective = 0;
+    bool msModeAvailable = false;
 };
 
 class TransferProfileBackend {

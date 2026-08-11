@@ -381,6 +381,16 @@ public:
         return static_cast<TransferMode>(
             m_effectiveTransferMode.load(std::memory_order_acquire));
     }
+    SyncReadback getSyncReadback() const {
+        SyncReadback readback;
+        readback.currentThreadMode = m_effectiveThreadMode.load(std::memory_order_acquire);
+        readback.cpuMain = m_effectiveCpuMain.load(std::memory_order_acquire);
+        readback.cpuOther = m_effectiveCpuOther.load(std::memory_order_acquire);
+        readback.cpuOtherRange = m_effectiveCpuOtherRange.load(std::memory_order_acquire);
+        readback.msModeEffective = m_effectiveMsMode.load(std::memory_order_acquire);
+        readback.msModeAvailable = m_msModeAvailable.load(std::memory_order_acquire);
+        return readback;
+    }
 
     //=========================================================================
     // Playback Control
@@ -522,6 +532,8 @@ private:
     bool measureMTU();
     bool openSyncConnection();
     bool openSDK();  // Helper: calls DIRETTA::Sync::open() with config params
+    void captureSdkReadback(bool online);
+    void markSdkReadbackOffline();
     bool reopenForFormatChange();
     void fullReset();
     void shutdownWorker();
@@ -574,6 +586,12 @@ private:
     std::atomic<bool> m_open{false};         // Connected to target for playback
     std::atomic<bool> m_playing{false};
     std::atomic<bool> m_paused{false};
+    std::atomic<int> m_effectiveThreadMode{0};
+    std::atomic<int> m_effectiveCpuMain{-1};
+    std::atomic<int> m_effectiveCpuOther{-1};
+    std::atomic<int> m_effectiveCpuOtherRange{0};
+    std::atomic<int> m_effectiveMsMode{0};
+    std::atomic<bool> m_msModeAvailable{false};
 
     // Format tracking
     AudioFormat m_currentFormat;

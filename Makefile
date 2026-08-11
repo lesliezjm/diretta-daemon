@@ -584,6 +584,10 @@ bin/test_transfer_profile: tests/test_transfer_profile.cpp src/DirettaConfig.cpp
 	@echo "Building host-only transfer profile tests..."
 	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_transfer_profile.cpp src/DirettaConfig.cpp -o $@
 
+bin/test_sync_open_adapter: tests/test_sync_open_adapter.cpp src/DirettaConfig.cpp src/DirettaConfig.h | $(BINDIR)
+	@echo "Building SDK-header sync open adapter tests..."
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc -I$(SDK_PATH)/Host tests/test_sync_open_adapter.cpp src/DirettaConfig.cpp -o $@
+
 TEST_TARGET = $(BINDIR)/test_audio_memory
 TEST_SOURCES = $(SRCDIR)/test_audio_memory.cpp
 TEST_OBJECTS = $(TEST_SOURCES:$(SRCDIR)/%.cpp=$(OBJDIR)/%.o)
