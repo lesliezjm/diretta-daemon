@@ -377,6 +377,10 @@ public:
     bool isOpen() const { return m_open; }
     bool isOnline() { return is_online(); }
     int getSinkBitDepth() const { return m_sinkBitDepth.load(std::memory_order_acquire); }
+    TransferMode getEffectiveTransferMode() const {
+        return static_cast<TransferMode>(
+            m_effectiveTransferMode.load(std::memory_order_acquire));
+    }
 
     //=========================================================================
     // Playback Control
@@ -531,7 +535,7 @@ private:
     void beginReconfigure();
     void endReconfigure();
 
-    void applyTransferMode(TransferMode mode, ACQUA::Clock cycleTime);
+    bool applyTransferMode(TransferMode mode, ACQUA::Clock cycleTime);
     unsigned int calculateCycleTime(uint32_t sampleRate, int channels, int bitsPerSample);
     void requestShutdownSilence(int buffers);
     bool waitForOnline(unsigned int timeoutMs);
@@ -620,6 +624,7 @@ private:
     std::atomic<int> m_inputBytesPerSample{2};
     std::atomic<int> m_inputBitDepth{16};
     std::atomic<int> m_sinkBitDepth{16};
+    std::atomic<int> m_effectiveTransferMode{static_cast<int>(TransferMode::AUTO)};
     std::atomic<int> m_bytesPerBuffer{176};
     std::atomic<int> m_bytesPerFrame{0};
     std::atomic<uint32_t> m_framesPerBufferRemainder{0};

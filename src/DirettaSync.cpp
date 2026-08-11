@@ -108,6 +108,68 @@ private:
     std::atomic<int>& users_;
     bool active_;
 };
+
+class SelfProfileBackend final : public TransferProfileBackend {
+public:
+    explicit SelfProfileBackend(DIRETTA::Sync& sync) : sync_(sync) {}
+
+    bool configTransferFix(unsigned int cycleUs, int fragments) override {
+        return sync_.configTransferFix(ACQUA::Clock::MicroSeconds(cycleUs), fragments);
+    }
+    bool configTransferVar(unsigned int cycleUs, int fragments) override {
+        return sync_.configTransferVar(ACQUA::Clock::MicroSeconds(cycleUs), fragments);
+    }
+    bool configTransferVarMax(unsigned int cycleUs) override {
+        sync_.configTransferVarMax(ACQUA::Clock::MicroSeconds(cycleUs));
+        return true;
+    }
+    bool configTransferFixAuto(unsigned int cycleUs) override {
+        return sync_.configTransferFixAuto(ACQUA::Clock::MicroSeconds(cycleUs));
+    }
+    bool configTransferVarAuto(unsigned int cycleUs) override {
+        return sync_.configTransferVarAuto(ACQUA::Clock::MicroSeconds(cycleUs));
+    }
+    bool configTransferRandom(unsigned int minCycleUs, unsigned int cycleUs,
+                              int fragments) override {
+        return sync_.configTransferRandom(
+            ACQUA::Clock::MicroSeconds(minCycleUs),
+            ACQUA::Clock::MicroSeconds(cycleUs), fragments);
+    }
+
+private:
+    DIRETTA::Sync& sync_;
+};
+
+class TargetProfileBackend final : public TransferProfileBackend {
+public:
+    explicit TargetProfileBackend(DIRETTA::ProfileMaker& maker) : maker_(maker) {}
+
+    bool configTransferFix(unsigned int cycleUs, int fragments) override {
+        return maker_.configTransferFix(ACQUA::Clock::MicroSeconds(cycleUs), fragments);
+    }
+    bool configTransferVar(unsigned int cycleUs, int fragments) override {
+        return maker_.configTransferVar(ACQUA::Clock::MicroSeconds(cycleUs), fragments);
+    }
+    bool configTransferVarMax(unsigned int /*cycleUs*/) override {
+        maker_.configTransferSizeMax();
+        return true;
+    }
+    bool configTransferFixAuto(unsigned int cycleUs) override {
+        return maker_.configTransferFixAuto(ACQUA::Clock::MicroSeconds(cycleUs));
+    }
+    bool configTransferVarAuto(unsigned int cycleUs) override {
+        return maker_.configTransferVarAuto(ACQUA::Clock::MicroSeconds(cycleUs));
+    }
+    bool configTransferRandom(unsigned int minCycleUs, unsigned int cycleUs,
+                              int fragments) override {
+        return maker_.configTransferRandom(
+            ACQUA::Clock::MicroSeconds(minCycleUs),
+            ACQUA::Clock::MicroSeconds(cycleUs), fragments);
+    }
+
+private:
+    DIRETTA::ProfileMaker& maker_;
+};
 } // namespace
 
 //=============================================================================
@@ -876,7 +938,10 @@ bool DirettaSync::open(const AudioFormat& format) {
         inquirySupportFormat(m_targetAddress);
     }
 
-    applyTransferMode(m_config.transferMode, cycleTime);
+    if (!applyTransferMode(m_config.transferMode, cycleTime)) {
+        std::cerr << "[DirettaSync] Failed to apply requested transfer profile" << std::endl;
+        return false;
+    }
 
     // Connect sequence - only needed after disconnect
     if (needFullConnect) {
@@ -2159,76 +2224,41 @@ bool DirettaSync::waitForOnline(unsigned int timeoutMs) {
     return true;
 }
 
-void DirettaSync::applyTransferMode(TransferMode mode, ACQUA::Clock cycleTime) {
-    // Resolve AUTO mode
-    TransferMode effectiveMode = mode;
-    if (mode == TransferMode::AUTO) {
-        if (m_isLowBitrate.load(std::memory_order_acquire) ||
-            m_isDsdMode.load(std::memory_order_acquire)) {
-            effectiveMode = TransferMode::VAR_AUTO;
-        } else {
-            effectiveMode = TransferMode::VAR_MAX;
-        }
-    }
+bool DirettaSync::applyTransferMode(TransferMode mode, ACQUA::Clock cycleTime) {
+    const unsigned int cycleUs = static_cast<unsigned int>(cycleTime.getMicroSeconds());
+    const bool lowBitrate = m_isLowBitrate.load(std::memory_order_acquire);
+    const bool dsd = m_isDsdMode.load(std::memory_order_acquire);
+    const unsigned int minCycleUs = m_config.cycleMinTimeUs;
+    const int fragments = m_config.transferFragmentCount;
 
-    // TargetProfile path: use ProfileMaker for target-adaptive profile
+    TransferProfileApplyResult result;
     if (m_config.targetProfileLimitTimeUs > 0) {
-        ACQUA::Clock limitCycle = ACQUA::Clock::MicroSeconds(m_config.targetProfileLimitTimeUs);
-        auto pm = getProfileMaker(limitCycle);
-
-        switch (effectiveMode) {
-            case TransferMode::FIX_AUTO:
-                DIRETTA_LOG("Using TargetProfile FixAuto (limit=" << m_config.targetProfileLimitTimeUs << "us)");
-                pm.configTransferFixAuto(cycleTime);
-                break;
-            case TransferMode::RANDOM: {
-                ACQUA::Clock minCycle = (m_config.cycleMinTimeUs > 0)
-                    ? ACQUA::Clock::MicroSeconds(m_config.cycleMinTimeUs)
-                    : ACQUA::Clock::MicroSeconds(333);
-                DIRETTA_LOG("Using TargetProfile Random (limit=" << m_config.targetProfileLimitTimeUs
-                            << "us, min=" << m_config.cycleMinTimeUs << "us)");
-                pm.configTransferRandom(minCycle, cycleTime, 1);
-                break;
-            }
-            case TransferMode::VAR_MAX:
-                DIRETTA_LOG("Using TargetProfile VarMax (limit=" << m_config.targetProfileLimitTimeUs << "us)");
-                pm.configTransferSizeMax();
-                break;
-            case TransferMode::VAR_AUTO:
-            default:
-                DIRETTA_LOG("Using TargetProfile VarAuto (limit=" << m_config.targetProfileLimitTimeUs << "us)");
-                pm.configTransferVarAuto(cycleTime);
-                break;
+        DIRETTA::ProfileMaker profileMaker = getProfileMaker(
+            ACQUA::Clock::MicroSeconds(m_config.targetProfileLimitTimeUs));
+        TargetProfileBackend backend(profileMaker);
+        result = applyTransferProfile(backend, mode, lowBitrate, dsd,
+                                      minCycleUs, cycleUs, fragments);
+        if (!result.ok) {
+            DIRETTA_LOG("TargetProfile transfer selection failed: " << result.error);
+            return false;
         }
-
-        setConfigTransfer(static_cast<DIRETTA::Profile>(pm));
-        return;
+        setConfigTransfer(static_cast<DIRETTA::Profile>(profileMaker));
+    } else {
+        SelfProfileBackend backend(*this);
+        result = applyTransferProfile(backend, mode, lowBitrate, dsd,
+                                      minCycleUs, cycleUs, fragments);
+        if (!result.ok) {
+            DIRETTA_LOG("SelfProfile transfer selection failed: " << result.error);
+            return false;
+        }
     }
 
-    // SelfProfile path: direct Sync calls (no target adaptation)
-    switch (effectiveMode) {
-        case TransferMode::FIX_AUTO:
-            DIRETTA_LOG("Using FixAuto");
-            configTransferFixAuto(cycleTime);
-            break;
-        case TransferMode::VAR_AUTO:
-            DIRETTA_LOG("Using VarAuto");
-            configTransferVarAuto(cycleTime);
-            break;
-        case TransferMode::RANDOM: {
-            ACQUA::Clock minCycle = (m_config.cycleMinTimeUs > 0)
-                ? ACQUA::Clock::MicroSeconds(m_config.cycleMinTimeUs)
-                : ACQUA::Clock::MicroSeconds(333);
-            DIRETTA_LOG("Using Random (min=" << m_config.cycleMinTimeUs << "us, max=" << cycleTime.getMicroSeconds() << "us)");
-            configTransferRandom(minCycle, cycleTime, 1);
-            break;
-        }
-        case TransferMode::VAR_MAX:
-        default:
-            DIRETTA_LOG("Using VarMax");
-            configTransferVarMax(cycleTime);
-            break;
-    }
+    m_effectiveTransferMode.store(static_cast<int>(result.effectiveMode),
+                                  std::memory_order_release);
+    DIRETTA_LOG("Transfer profile requested=" << transferModeName(mode)
+                << " effective=" << transferModeName(result.effectiveMode)
+                << " cycle=" << cycleUs << "us fragments=" << fragments);
+    return true;
 }
 
 unsigned int DirettaSync::calculateCycleTime(uint32_t sampleRate, int channels, int bitsPerSample) {

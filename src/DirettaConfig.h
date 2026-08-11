@@ -67,6 +67,33 @@ struct DirettaConfig {
     unsigned int formatSwitchDelayMs = 800;
 };
 
+class TransferProfileBackend {
+public:
+    virtual ~TransferProfileBackend() = default;
+    virtual bool configTransferFix(unsigned int cycleUs, int fragmentCount) = 0;
+    virtual bool configTransferVar(unsigned int cycleUs, int fragmentCount) = 0;
+    virtual bool configTransferVarMax(unsigned int cycleUs) = 0;
+    virtual bool configTransferFixAuto(unsigned int cycleUs) = 0;
+    virtual bool configTransferVarAuto(unsigned int cycleUs) = 0;
+    virtual bool configTransferRandom(unsigned int minCycleUs,
+                                      unsigned int cycleUs,
+                                      int fragmentCount) = 0;
+};
+
+struct TransferProfileApplyResult {
+    bool ok = false;
+    TransferMode effectiveMode = TransferMode::AUTO;
+    std::string error;
+};
+
+TransferProfileApplyResult applyTransferProfile(TransferProfileBackend& backend,
+                                                 TransferMode requestedMode,
+                                                 bool lowBitrate,
+                                                 bool dsd,
+                                                 unsigned int minCycleUs,
+                                                 unsigned int cycleUs,
+                                                 int fragmentCount);
+
 struct ParseResult {
     bool ok = false;
     DirettaConfig config;

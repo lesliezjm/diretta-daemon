@@ -232,6 +232,64 @@ std::string jsonEscape(const std::string& value) {
     return escaped;
 }
 
+TransferProfileApplyResult applyTransferProfile(TransferProfileBackend& backend,
+                                                 TransferMode requestedMode,
+                                                 bool lowBitrate,
+                                                 bool dsd,
+                                                 unsigned int minCycleUs,
+                                                 unsigned int cycleUs,
+                                                 int fragmentCount) {
+    TransferProfileApplyResult result;
+    if (cycleUs == 0) {
+        result.error = "cycle time must be non-zero";
+        return result;
+    }
+    if (fragmentCount <= 0) {
+        result.error = "fragment count must be positive";
+        return result;
+    }
+
+    TransferMode effectiveMode = requestedMode;
+    if (requestedMode == TransferMode::AUTO) {
+        effectiveMode = (lowBitrate || dsd) ? TransferMode::VAR_AUTO : TransferMode::VAR_MAX;
+    }
+
+    bool applied = false;
+    switch (effectiveMode) {
+        case TransferMode::FIX:
+            applied = backend.configTransferFix(cycleUs, fragmentCount);
+            break;
+        case TransferMode::VAR:
+            applied = backend.configTransferVar(cycleUs, fragmentCount);
+            break;
+        case TransferMode::VAR_MAX:
+            applied = backend.configTransferVarMax(cycleUs);
+            break;
+        case TransferMode::FIX_AUTO:
+            applied = backend.configTransferFixAuto(cycleUs);
+            break;
+        case TransferMode::VAR_AUTO:
+            applied = backend.configTransferVarAuto(cycleUs);
+            break;
+        case TransferMode::RANDOM:
+            applied = backend.configTransferRandom(
+                minCycleUs == 0 ? 333 : minCycleUs, cycleUs, fragmentCount);
+            break;
+        case TransferMode::AUTO:
+            break;
+    }
+
+    if (!applied) {
+        result.effectiveMode = effectiveMode;
+        result.error = "SDK rejected transfer mode " + transferModeName(effectiveMode);
+        return result;
+    }
+
+    result.ok = true;
+    result.effectiveMode = effectiveMode;
+    return result;
+}
+
 ParseResult parseConfig(const std::map<std::string, std::string>& overrides,
                         std::size_t onlineCpuCount) {
     ParseResult result;

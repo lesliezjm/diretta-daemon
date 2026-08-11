@@ -580,6 +580,10 @@ bin/test_cli_config: tests/test_cli_config.cpp src/DirettaConfig.cpp src/Diretta
 	@echo "Building host-only CLI config tests..."
 	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_cli_config.cpp src/DirettaConfig.cpp -o $@
 
+bin/test_transfer_profile: tests/test_transfer_profile.cpp src/DirettaConfig.cpp src/DirettaConfig.h | $(BINDIR)
+	@echo "Building host-only transfer profile tests..."
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_transfer_profile.cpp src/DirettaConfig.cpp -o $@
+
 TEST_TARGET = $(BINDIR)/test_audio_memory
 TEST_SOURCES = $(SRCDIR)/test_audio_memory.cpp
 TEST_OBJECTS = $(TEST_SOURCES:$(SRCDIR)/%.cpp=$(OBJDIR)/%.o)
