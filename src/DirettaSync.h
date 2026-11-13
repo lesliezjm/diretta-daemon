@@ -35,6 +35,9 @@
 #include <sstream>
 #include <vector>
 #include <condition_variable>
+#ifdef DIRETTA_SYNC_LIFECYCLE_TEST_SEAMS
+#include <functional>
+#endif
 
 //=============================================================================
 // Lock-free Log Ring Buffer (for non-blocking logging in hot paths)
@@ -335,7 +338,7 @@ public:
     /**
      * @brief Shutdown (like MPD's Disable())
      */
-    void disable();
+    bool disable();
 
     bool isEnabled() const { return m_enabled; }
 
@@ -349,9 +352,9 @@ public:
     bool open(const AudioFormat& format);
 
     /**
-     * @brief Close connection (keeps SDK ready for quick resume)
+     * @brief Disconnect and close through the SDK-owned sender lifecycle.
      */
-    void close();
+    bool close();
 
     /**
      * @brief Release target completely (closes SDK connection)
@@ -360,7 +363,7 @@ public:
      * the target so it can accept connections from other sources.
      * The next open() will automatically reopen the SDK.
      */
-    void release();
+    bool release();
 
     /**
      * @brief Drop an SDK session after the target disappears.
@@ -546,6 +549,21 @@ private:
     // Internal Methods
     //=========================================================================
 
+#ifdef DIRETTA_SYNC_LIFECYCLE_TEST_SEAMS
+    friend struct DirettaSyncLifecycleTestAccess;
+    std::function<void()> m_testStopSdk;
+    std::function<void(bool)> m_testDisconnectSdk;
+    std::function<void()> m_testCloseSdk;
+    std::function<bool()> m_testStartSdkWorker;
+    std::function<bool(int)> m_testConnectSdk;
+    std::function<bool()> m_testOpenSdk;
+#endif
+    void stopSdkForClose();
+    void disconnectSdkForClose(bool wait = true);
+    void closeSdkForClose();
+    bool startSdkWorker();
+    bool connectSdk();
+
     bool discoverTarget(std::atomic<bool>* stopSignal = nullptr);
     bool rediscoverSelectedTarget();
     bool measureMTU();
@@ -557,8 +575,6 @@ private:
     void markStatusError(const char* key, const std::string& reason);
     bool reopenForFormatChange();
     void fullReset();
-    void shutdownWorker();
-    bool joinWorkerWithTimeout(int timeoutMs = 1000);  // Timed worker thread join
 
     void configureSinkPCM(int rate, int channels, int inputBits, int& acceptedBits);
     void configureSinkDSD(uint32_t dsdBitRate, int channels, const AudioFormat& format);
@@ -624,7 +640,6 @@ private:
     bool m_hasPreviousFormat = false;
 
     // Worker thread
-    std::atomic<bool> m_running{false};
     std::atomic<bool> m_stopRequested{false};
     std::atomic<bool> m_draining{false};
     std::atomic<bool> m_workerActive{false};
@@ -637,8 +652,6 @@ private:
     // (Confirmed by Yu Harada: "If a segment fault occurs, there is a problem with how memory is managed")
     std::vector<uint8_t> m_streamData;
 
-    std::thread m_workerThread;
-    std::mutex m_workerMutex;
     std::mutex m_configMutex;
     std::recursive_mutex m_lifecycleMutex;       // Protects open/close/stop/release transitions
     std::atomic<bool> m_openAbortRequested{false}; // Signal open() to abort early

@@ -802,14 +802,8 @@ bool DirettaRenderer::start(std::atomic<bool>* stopSignal) {
             if (m_ipc) m_ipc->notifyStateChange("paused");
         };
 
-        ipcCallbacks.onStop = [this]() {
+        ipcCallbacks.onStop = [this]() -> bool {
             std::lock_guard<std::mutex> lock(m_mutex);
-
-            // Guard against redundant stop calls
-            if (m_direttaSync && !m_direttaSync->isOpen() && !m_direttaSync->isPlaying()) {
-                DEBUG_LOG("[DirettaRenderer] Stop ignored - already stopped");
-                return;
-            }
 
             std::cout << "[DirettaRenderer] Stop" << std::endl;
             std::cout << "════════════════════════════════════════" << std::endl;
@@ -823,9 +817,9 @@ bool DirettaRenderer::start(std::atomic<bool>* stopSignal) {
                 m_audioEngine->setCurrentURI(m_currentURI, m_currentMetadata, true);
             }
 
-            if (m_direttaSync && m_direttaSync->isOpen()) {
-                m_direttaSync->stopPlayback(false);
-                m_direttaSync->release();
+            if (m_direttaSync) {
+                if (m_direttaSync->isOpen()) m_direttaSync->stopPlayback(false);
+                if (!m_direttaSync->release()) return false;
             }
 
             if (m_ipc) m_ipc->notifyStateChange("stopped");
@@ -835,6 +829,7 @@ bool DirettaRenderer::start(std::atomic<bool>* stopSignal) {
             m_direttaReleased.store(true, std::memory_order_release);
             m_idleTimerActive.store(false, std::memory_order_release);
             m_disconnectCleanupPending.store(false, std::memory_order_release);
+            return true;
         };
 
         ipcCallbacks.onSeek = [this](double seconds) -> bool {
@@ -923,7 +918,7 @@ bool DirettaRenderer::selectTarget(int targetIndex, std::atomic<bool>* stopSigna
 
     // Disable existing connection if any
     if (m_direttaSync) {
-        m_direttaSync->disable();
+        if (!m_direttaSync->disable()) return false;
     }
 
     m_direttaSync->setTargetIndex(targetIndex);

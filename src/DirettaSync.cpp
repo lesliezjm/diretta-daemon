@@ -531,7 +531,7 @@ bool DirettaSync::enable(const DirettaConfig& config,
     return true;
 }
 
-void DirettaSync::disable() {
+bool DirettaSync::disable() {
     DIRETTA_LOG("Disabling...");
     markSdkReadbackOffline();
 
@@ -543,13 +543,13 @@ void DirettaSync::disable() {
     m_transitionCv.notify_all();
 
     if (m_open) {
-        close();
+        if (!close()) return false;
     }
 
     if (m_enabled) {
-        shutdownWorker();
+        m_stopRequested = true;
         if (m_sdkOpen) {
-            DIRETTA::Sync::close();
+            closeSdkForClose();
             m_sdkOpen = false;
         }
         m_calculator.reset();
@@ -558,9 +558,17 @@ void DirettaSync::disable() {
 
     m_hasPreviousFormat = false;
     DIRETTA_LOG("Disabled");
+    return true;
 }
 
 bool DirettaSync::openSDK() {
+#ifdef DIRETTA_SYNC_LIFECYCLE_TEST_SEAMS
+    if (m_testOpenSdk) {
+        const bool opened = m_testOpenSdk();
+        if (opened) m_sdkOpen = true;
+        return opened;
+    }
+#endif
     const SyncOpenArguments args = makeSyncOpenArguments(m_config);
     bool opened = false;
     try {
@@ -584,6 +592,7 @@ bool DirettaSync::openSDK() {
         return false;
     }
 
+    m_sdkOpen = true;
     captureSdkReadback(false);
     DIRETTA_LOG("Opened SDK Sync name=" << args.rendererName
                 << " threadMode=" << args.threadMode
@@ -1259,11 +1268,8 @@ bool DirettaSync::open(const AudioFormat& format) {
                 stop();
                 disconnect(true);
 
-                // CRITICAL: Stop worker thread BEFORE closing SDK to prevent use-after-free
-                joinWorkerWithTimeout(1000);
-
-                // Now safe to close SDK - worker thread is stopped
-                DIRETTA::Sync::close();
+                // disconnect(true) joins the SDK-owned sender before closing.
+                closeSdkForClose();
 
                 m_open = false;
                 m_playing = false;
@@ -1307,11 +1313,8 @@ bool DirettaSync::open(const AudioFormat& format) {
                 stop();
                 disconnect(true);
 
-                // CRITICAL: Stop worker thread BEFORE closing SDK to prevent use-after-free
-                joinWorkerWithTimeout(1000);
-
-                // Now safe to close SDK - worker thread is stopped
-                DIRETTA::Sync::close();
+                // disconnect(true) joins the SDK-owned sender before closing.
+                closeSdkForClose();
 
                 m_open = false;
                 m_playing = false;
@@ -1492,7 +1495,7 @@ bool DirettaSync::open(const AudioFormat& format) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(DirettaRetry::CONNECT_DELAY_MS));
             }
             try {
-                connected = connect(0);
+                connected = connectSdk();
             } catch (...) {
                 m_diagnostics.recordSdkError();
                 throw;
@@ -1560,14 +1563,14 @@ bool DirettaSync::open(const AudioFormat& format) {
     return true;
 }
 
-void DirettaSync::close() {
+bool DirettaSync::close() {
     std::lock_guard<std::recursive_mutex> lifecycleLock(m_lifecycleMutex);
 
     std::cout << "[DirettaSync] Close()" << std::endl;
 
     if (!m_open) {
         DIRETTA_LOG("Not open");
-        return;
+        return true;
     }
 
     // Signal any running open() to abort
@@ -1593,19 +1596,16 @@ void DirettaSync::close() {
 
     m_stopRequested = true;
 
-    stop();
-    disconnect(true);  // Wait for proper disconnection before returning
+    stopSdkForClose();
+    // The SDK now owns the actual thread handle, entry and terminal-state tail.
+    // Its wait=true path joins that sender; never mix in an application join.
+    disconnectSdkForClose(true);
     markSdkReadbackOffline();
-
-    // SDK 149: Close SDK completely to allow clean reopen on next track
-    DIRETTA::Sync::close();
+    closeSdkForClose();
     m_sdkOpen = false;
 
     // Brief delay for target to process disconnect (like reopenForFormatChange)
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-    // Stop worker thread
-    joinWorkerWithTimeout(1000);
 
     m_open = false;
     m_playing = false;
@@ -1618,9 +1618,10 @@ void DirettaSync::close() {
 
     m_openAbortRequested.store(false, std::memory_order_release);
     DIRETTA_LOG("Close() done (SDK closed)");
+    return true;
 }
 
-void DirettaSync::release() {
+bool DirettaSync::release() {
     std::lock_guard<std::recursive_mutex> lifecycleLock(m_lifecycleMutex);
 
     std::cout << "[DirettaSync] Release() - fully releasing target" << std::endl;
@@ -1630,23 +1631,20 @@ void DirettaSync::release() {
     // the daemon does not retain a stale connection until process restart.
     if ((m_open || m_sdkOpen) && !is_online()) {
         resetFailedConnection("release while target offline");
-        return;
+        return true;
     }
 
     // First do a normal close if still open
     if (m_open) {
-        close();
+        if (!close()) return false;
     }
 
     // Now fully close the SDK connection so target is released
     if (m_sdkOpen) {
         DIRETTA_LOG("Closing SDK connection...");
 
-        // Shutdown worker thread
-        joinWorkerWithTimeout(1000);
-
         // Close SDK-level connection
-        DIRETTA::Sync::close();
+        closeSdkForClose();
         m_sdkOpen = false;
 
         // Brief delay to ensure target processes the disconnect
@@ -1660,6 +1658,7 @@ void DirettaSync::release() {
 
     // v2.0.1 FIX: Reset cached consumer generation to force reload on next getNewStream()
     m_cachedConsumerGen = UINT32_MAX;
+    return true;
 }
 
 void DirettaSync::resetDisconnected() {
@@ -1704,14 +1703,13 @@ void DirettaSync::resetFailedConnection(const char* reason) {
     m_draining.store(false, std::memory_order_release);
 
     if (m_sdkOpen) {
-        // Do not wait for an acknowledgement from a target that is known to be
-        // offline. Closing the SDK first also unblocks syncWorker() on SDK 149.
-        stop();
-        disconnect(false);
-        DIRETTA::Sync::close();
+        // SDK close invalidates its connection and joins its own sender. This
+        // path cannot wait for an offline target's graceful acknowledgement.
+        stopSdkForClose();
+        disconnectSdkForClose(false);
+        closeSdkForClose();
         m_sdkOpen = false;
     }
-    joinWorkerWithTimeout(1000);
 
     {
         std::lock_guard<std::mutex> configLock(m_configMutex);
@@ -1738,15 +1736,12 @@ void DirettaSync::resetFailedConnection(const char* reason) {
 bool DirettaSync::reopenForFormatChange() {
     DIRETTA_LOG("reopenForFormatChange: stopping...");
 
-    stop();
-    disconnect(true);
+    stopSdkForClose();
+    disconnectSdkForClose(true);
     markSdkReadbackOffline();
 
-    // CRITICAL: Stop worker thread BEFORE closing SDK to prevent use-after-free
-    joinWorkerWithTimeout(1000);
-
-    // Now safe to close SDK - worker thread is stopped
-    DIRETTA::Sync::close();
+    // SDK disconnect/close share ownership of the SDK-managed sender.
+    closeSdkForClose();
 
     // G1: Use interruptible wait for responsive shutdown
     DIRETTA_LOG("Waiting " << m_config.formatSwitchDelayMs << "ms...");
@@ -2733,48 +2728,8 @@ bool DirettaSync::getNewStream(diretta_stream& baseStream) {
 }
 
 bool DirettaSync::startSyncWorker() {
-    std::lock_guard<std::mutex> lock(m_workerMutex);
-
-    DIRETTA_LOG("startSyncWorker (running=" << m_running.load() << ")");
-
-    if (m_running.load() && m_workerThread.joinable()) {
-        DIRETTA_LOG("Worker already running");
-        return true;
-    }
-
-    if (m_workerThread.joinable()) {
-        joinWorkerWithTimeout(1000);
-    }
-
-    m_running = true;
     m_stopRequested = false;
-
-    m_workerThread = std::thread([this]() {
-        // F1: Elevate worker thread priority for reduced jitter
-        // SCHED_FIFO priority 50 (mid-range real-time) - requires root/CAP_SYS_NICE
-        setRealtimePriority(g_rtPriority);
-
-        if (m_config.cpuAudio >= 0) {
-            cpu_set_t cpuset;
-            CPU_ZERO(&cpuset);
-            CPU_SET(m_config.cpuAudio, &cpuset);
-            if (pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &cpuset) == 0) {
-                std::cout << "[DirettaSync] Worker thread pinned to CPU core "
-                          << m_config.cpuAudio << std::endl;
-            } else {
-                std::cerr << "[DirettaSync] WARNING: Failed to pin worker to core "
-                          << m_config.cpuAudio << std::endl;
-            }
-        }
-
-        while (m_running.load(std::memory_order_acquire)) {
-            if (!syncWorker()) {
-                std::this_thread::sleep_for(std::chrono::microseconds(100));
-            }
-        }
-    });
-
-    return true;
+    return startSdkWorker();
 }
 
 //=============================================================================
@@ -2792,33 +2747,45 @@ void DirettaSync::endReconfigure() {
     m_reconfiguring.store(false, std::memory_order_release);
 }
 
-void DirettaSync::shutdownWorker() {
-    m_stopRequested = true;
-    joinWorkerWithTimeout(1000);
+void DirettaSync::stopSdkForClose() {
+#ifdef DIRETTA_SYNC_LIFECYCLE_TEST_SEAMS
+    if (m_testStopSdk) { m_testStopSdk(); return; }
+#endif
+    stop();
 }
 
-bool DirettaSync::joinWorkerWithTimeout(int timeoutMs) {
-    m_running = false;
+void DirettaSync::disconnectSdkForClose(bool wait) {
+#ifdef DIRETTA_SYNC_LIFECYCLE_TEST_SEAMS
+    if (m_testDisconnectSdk) { m_testDisconnectSdk(wait); return; }
+#endif
+    disconnect(wait);
+}
 
-    // Wait for worker to exit syncWorker() with timeout
-    int waitCount = 0;
-    int maxWaits = timeoutMs / 10;
-    while (m_workerActive.load(std::memory_order_acquire) && waitCount < maxWaits) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        waitCount++;
-    }
+void DirettaSync::closeSdkForClose() {
+#ifdef DIRETTA_SYNC_LIFECYCLE_TEST_SEAMS
+    if (m_testCloseSdk) m_testCloseSdk();
+    else
+#endif
+    DIRETTA::Sync::close();
+    m_sdkOpen = false;
+    m_open = false;
+    m_playing = false;
+    m_paused = false;
+}
 
-    if (m_workerActive.load(std::memory_order_acquire)) {
-        std::cerr << "[DirettaSync] WARNING: Worker thread did not exit within "
-                  << timeoutMs << "ms" << std::endl;
-    }
+bool DirettaSync::connectSdk() {
+#ifdef DIRETTA_SYNC_LIFECYCLE_TEST_SEAMS
+    if (m_testConnectSdk) return m_testConnectSdk(-1);
+#endif
+    // SDK149 connect(nonnegative) overwrites cpuMain. Keep the configured CPU.
+    return connect(-1);
+}
 
-    std::lock_guard<std::mutex> lock(m_workerMutex);
-    if (m_workerThread.joinable()) {
-        m_workerThread.join();
-    }
-
-    return !m_workerActive.load(std::memory_order_acquire);
+bool DirettaSync::startSdkWorker() {
+#ifdef DIRETTA_SYNC_LIFECYCLE_TEST_SEAMS
+    if (m_testStartSdkWorker) return m_testStartSdkWorker();
+#endif
+    return DIRETTA::Sync::startSyncWorker();
 }
 
 void DirettaSync::requestShutdownSilence(int buffers) {

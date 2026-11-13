@@ -516,8 +516,7 @@ void IPCServer::processLine(int fd, const std::string& line) {
         }
     } else if (cmd == CMD_STOP) {
         if (m_callbacks.onStop) {
-            sendJson(fd, buildOk());
-            m_callbacks.onStop();
+            sendJson(fd, m_callbacks.onStop() ? buildOk() : buildError("stop failed: session not released"));
         } else {
             sendJson(fd, buildError("stop not available"));
         }

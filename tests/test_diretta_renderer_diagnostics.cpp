@@ -93,13 +93,13 @@ void testRendererProviderWithoutTarget() {
     if (client >= 0) {
         const std::string response = readDiagnosticCounters(client);
         expect(response ==
-                   R"({"ok":true,"diagnostic_counters":{"schemaVersion":1,"sequence":0,"streamCallbacks":0,"pushes":0,"underruns":0,"rebufferEntries":0,"reconnects":0,"sdkErrors":0,"bytesSent":0,"maxCallbackUs":0,"p50CallbackUs":0,"p95CallbackUs":0,"p99CallbackUs":0,"latencyUs":0,"bufferLevelPermille":0,"online":false}})",
+                   R"({"ok":true,"diagnostic_counters":{"schemaVersion":2,"sequence":0,"streamCallbacks":0,"pushes":0,"underruns":0,"rebufferEntries":0,"reconnects":0,"sdkErrors":0,"bytesSent":0,"maxCallbackNs":0,"p50CallbackNs":0,"p95CallbackNs":0,"p99CallbackNs":0,"maxCallbackUs":0,"p50CallbackUs":0,"p95CallbackUs":0,"p99CallbackUs":0,"latencyUs":0,"bufferLevelPermille":0,"online":false}})",
                "renderer provider returns the zero/offline snapshot without a target");
 
         renderer.diagnosticsTestRecordSdkError();
         const std::string beforeDisable = readDiagnosticCounters(client);
         expect(beforeDisable ==
-                   R"({"ok":true,"diagnostic_counters":{"schemaVersion":1,"sequence":1,"streamCallbacks":0,"pushes":0,"underruns":0,"rebufferEntries":0,"reconnects":0,"sdkErrors":1,"bytesSent":0,"maxCallbackUs":0,"p50CallbackUs":0,"p95CallbackUs":0,"p99CallbackUs":0,"latencyUs":0,"bufferLevelPermille":0,"online":false}})",
+                   R"({"ok":true,"diagnostic_counters":{"schemaVersion":2,"sequence":1,"streamCallbacks":0,"pushes":0,"underruns":0,"rebufferEntries":0,"reconnects":0,"sdkErrors":1,"bytesSent":0,"maxCallbackNs":0,"p50CallbackNs":0,"p95CallbackNs":0,"p99CallbackNs":0,"maxCallbackUs":0,"p50CallbackUs":0,"p95CallbackUs":0,"p99CallbackUs":0,"latencyUs":0,"bufferLevelPermille":0,"online":false}})",
                "provider exposes a counter recorded on the persistent disabled sync");
 
         renderer.diagnosticsTestDisableSync();

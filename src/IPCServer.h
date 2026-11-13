@@ -38,7 +38,7 @@ public:
     using PlayNowCallback = std::function<bool(const std::string& path, const std::string& metadata)>;
     using ResumeCallback = std::function<bool()>;
     using PauseCallback = std::function<void()>;
-    using StopCallback = std::function<void()>;
+    using StopCallback = std::function<bool()>;
     using SeekCallback = std::function<bool(double seconds)>;
     using ShutdownCallback = std::function<void()>;
     using SelectTargetCallback = std::function<bool(int targetIndex)>;

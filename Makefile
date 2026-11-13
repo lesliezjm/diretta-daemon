@@ -632,6 +632,9 @@ bin/test_diretta_sync_diagnostics: tests/test_diretta_sync_diagnostics.cpp src/D
 	@echo "Building SDK DirettaSync diagnostics tests..."
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -DDIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS tests/test_diretta_sync_diagnostics.cpp src/DirettaSync.cpp src/DirettaDiagnostics.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp $(LDFLAGS) $(LIBS) -o $@
 
+bin/test_diretta_sync_lifecycle: tests/test_diretta_sync_lifecycle.cpp src/DirettaSync.cpp src/DirettaSync.h src/DirettaDiagnostics.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp Makefile | $(BINDIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -DDIRETTA_SYNC_LIFECYCLE_TEST_SEAMS tests/test_diretta_sync_lifecycle.cpp src/DirettaSync.cpp src/DirettaDiagnostics.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp $(LDFLAGS) $(LIBS) -o $@
+
 bin/test_diretta_renderer_diagnostics: tests/test_diretta_renderer_diagnostics.cpp src/DirettaRenderer.cpp src/DirettaRenderer.h src/AudioEngine.cpp src/AudioEngine.h src/DirettaSync.cpp src/DirettaSync.h src/DirettaDiagnostics.cpp src/DirettaDiagnostics.h src/DirettaDiagnosticSession.cpp src/DirettaDiagnosticSession.h src/IPCServer.cpp src/IPCServer.h src/DirettaDeviceSettings.cpp src/DirettaDeviceSettings.h src/DirettaStatus.cpp src/DirettaStatus.h src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
 	@echo "Building SDK DirettaRenderer diagnostics tests..."
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -DDIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS tests/test_diretta_renderer_diagnostics.cpp src/DirettaRenderer.cpp src/AudioEngine.cpp src/DirettaSync.cpp src/DirettaDiagnostics.cpp src/DirettaDiagnosticSession.cpp src/IPCServer.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp $(LDFLAGS) $(LIBS) -o $@
@@ -657,6 +660,7 @@ FOCUSED_TEST_TARGETS = \
 	$(BINDIR)/test_ipc_diagnostics \
 	$(BINDIR)/test_diretta_diagnostic_session \
 	$(BINDIR)/test_diretta_sync_diagnostics \
+	$(BINDIR)/test_diretta_sync_lifecycle \
 	$(BINDIR)/test_diretta_renderer_diagnostics
 
 test: $(FOCUSED_TEST_TARGETS) $(TEST_TARGET)

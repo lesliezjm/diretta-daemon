@@ -234,11 +234,36 @@ void testDiagnosticSessionCommandsRequireControlAndValidatePayload() {
     server.stop();
 }
 
+void testStopResponseFollowsCleanupResult() {
+    const std::string socketPath = "/tmp/diretta-stop-lifecycle-ipc-test.sock";
+    IPCServer server;
+    IPCServer::Callbacks callbacks;
+    bool released = false;
+    bool finished = false;
+    callbacks.onStop = [&] { finished = true; return released; };
+    server.setCallbacks(callbacks);
+    expect(server.start(socketPath, [] { return IPCServer::StatusSnapshot{}; }), "stop IPC starts");
+    const int client = connectClient(socketPath);
+    if (client < 0) { expect(false, "stop client connects"); server.stop(); return; }
+    sendLine(client, R"({"cmd":"acquire_control"})");
+    readLine(client);
+    sendLine(client, R"({"cmd":"stop"})");
+    expect(readLine(client).find(R"("ok":false)") != std::string::npos,
+           "stop reports failure when session resources remain owned");
+    expect(finished, "stop callback completes before response");
+    released = true;
+    sendLine(client, R"({"cmd":"stop"})");
+    expect(readLine(client) == R"({"ok":true})", "stop succeeds after release completes");
+    close(client);
+    server.stop();
+}
+
 }  // namespace
 
 int main() {
     testReadOnlyDiagnosticCountersWithoutControl();
     testDiagnosticSessionCommandsRequireControlAndValidatePayload();
+    testStopResponseFollowsCleanupResult();
 
     if (failures != 0) {
         std::cerr << failures << " test assertion(s) failed\n";
