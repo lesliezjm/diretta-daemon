@@ -473,6 +473,62 @@ void bufferedOutputMatchesDirectCallback() {
     verify(dsf, 16, 4);
     verify(dff, 16, 4);
 }
+
+void bufferedSeekOutputMatchesSource() {
+    using namespace std::chrono_literals;
+    constexpr size_t blockFrames = 2048;
+    constexpr size_t bytesPerFrame = 8;
+    constexpr double seekSeconds = 0.5;
+    constexpr size_t seekFrame = 22050;
+    Bytes expected;
+    const Fixture fixture(".wav", waveFixture(24, expected, 44100));
+
+    for (bool retain : {true, false}) {
+        const size_t blockCharge = DecodedTrackBuffer::chargeFor(blockFrames * bytesPerFrame);
+        const size_t budget = (retain ? 32 : 2) * blockCharge;
+        AudioEngine engine;
+        Bytes output;
+        engine.setCurrentURI(fixture.path, {});
+        engine.setAudioCallback([&](const AudioBuffer& buffer, size_t frames, uint32_t, uint32_t, uint32_t) {
+            output.assign(buffer.data(), buffer.data() + frames * bytesPerFrame);
+            return true;
+        });
+        bool seekFinished = false;
+        engine.setSeekCompleteCallback([&](double, bool ok) { seekFinished = ok; });
+        const auto generation = engine.startBuffered(budget, [](const TrackInfo&) { return blockFrames; });
+        require(generation > 0, "fixture must start in memory playback mode");
+        auto deadline = std::chrono::steady_clock::now() + 2s;
+        while (output.empty() && std::chrono::steady_clock::now() < deadline) {
+            if (!engine.process(blockFrames)) std::this_thread::sleep_for(1ms);
+        }
+        require(!output.empty(), "fixture must output audio before pausing");
+        engine.pause();
+
+        if (retain) {
+            deadline = std::chrono::steady_clock::now() + 2s;
+            while (engine.bufferedStatus().cacheBytes < expected.size() &&
+                   std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(1ms);
+            require(engine.bufferedStatus().cacheBytes >= expected.size(), "fixture must have a complete retained cache");
+        }
+
+        output.clear();
+        require(engine.seek(seekSeconds), "paused buffered seek must be accepted");
+        deadline = std::chrono::steady_clock::now() + 2s;
+        while (!seekFinished && std::chrono::steady_clock::now() < deadline) {
+            engine.process(blockFrames);
+            if (!seekFinished) std::this_thread::sleep_for(1ms);
+        }
+        const auto ready = engine.bufferedStatus();
+        require(seekFinished && ready.position == seekSeconds && engine.getState() == AudioEngine::State::PAUSED &&
+                output.empty(), "seek must move the cursor while preserving pause");
+        require((ready.generation == generation) == retain, "only the ring seek must start a replacement generation");
+        require(engine.play(), "resume after buffered seek must be accepted");
+        require(engine.process(blockFrames) && !output.empty(), "first post-seek output must be available");
+        require(std::equal(output.begin(), output.end(), expected.begin() + seekFrame * bytesPerFrame),
+                "first post-seek output must match the requested source frame");
+        require(engine.bufferedStatus().peakCacheBytes <= budget, "seeking must honor the cache budget");
+    }
+}
 }
 
 int main(int argc, char** argv) {
@@ -485,6 +541,7 @@ int main(int argc, char** argv) {
         if (selected.empty() || selected == "start_publishes_before_consumer_frees_space") backgroundPublishesBeforeConsumerFreesSpace();
         if (selected.empty() || selected == "start_sends_first_block_before_source_eof") startSendsFirstBlockBeforeSourceEof();
         if (selected.empty() || selected == "buffered_output_matches_direct_callback") bufferedOutputMatchesDirectCallback();
+        if (selected.empty() || selected == "buffered_seek_output_matches_source") bufferedSeekOutputMatchesSource();
         if (selected.empty() || selected == "buffered_disconnect_releases_paused_session") bufferedDisconnectReleasesPausedSession();
         if (selected.empty() || selected == "buffered_first_output_has_deadline") bufferedFirstOutputHasDeadline();
         require(argc < 3 && (selected.empty() || selected == "legacy_output_matches_fixture" ||
@@ -494,6 +551,7 @@ int main(int argc, char** argv) {
                             selected == "start_publishes_before_consumer_frees_space" ||
                             selected == "start_sends_first_block_before_source_eof" ||
                             selected == "buffered_output_matches_direct_callback" ||
+                            selected == "buffered_seek_output_matches_source" ||
                             selected == "buffered_disconnect_releases_paused_session" ||
                             selected == "buffered_first_output_has_deadline"), "unknown decoder output test");
     } catch (const std::exception& error) {

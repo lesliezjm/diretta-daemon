@@ -29,6 +29,20 @@ struct DirettaSyncLifecycleTestAccess {
         sync.m_open = false;
     }
     static bool sdkOpen(DirettaSync& sync) { return sync.m_sdkOpen; }
+    static void failWarmup(DirettaSync& sync, std::vector<int>& events) {
+        partialFixture(sync, events);
+        sync.m_testConnectSdk = [&](int) {
+            events.push_back(4);
+            return sync.startSyncWorker();
+        };
+        sync.m_testStartSdkWorker = [&] {
+            events.push_back(5);
+            return true;
+        };
+        sync.resetFailedConnection("online timeout");
+        sync.m_testConnectSdk = {};
+        sync.m_testStartSdkWorker = {};
+    }
     static int connectCpuArgument(DirettaSync& sync) {
         int selected = -99;
         sync.m_config.cpuAudio = 1;
@@ -85,6 +99,14 @@ int main() {
         std::cerr << "FAIL: failed format reopen retained ownership flags for the closed SDK\n";
         ++failures;
     }
+    events.clear();
+    DirettaSyncLifecycleTestAccess::failWarmup(sync, events);
+#if DIRETTA_SDK_RELEASE_NO == 160
+    if (events != std::vector<int>{1, 2, 4, 3} || sync.isOpen() || DirettaSyncLifecycleTestAccess::sdkOpen(sync)) {
+        std::cerr << "FAIL: SDK 160 timeout cleanup must join the sender before closing the connection\n";
+        ++failures;
+    }
+#endif
     sync.disable();
 #if DIRETTA_SDK_RELEASE_NO == 160
     for (const auto scope : {DeviceSettingScope::TARGET, DeviceSettingScope::SINK}) {

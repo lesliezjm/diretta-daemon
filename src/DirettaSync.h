@@ -625,6 +625,7 @@ private:
     // Connection state
     std::atomic<bool> m_enabled{false};      // Target discovered, ready to use
     std::atomic<bool> m_sdkOpen{false};      // SDK-level connection open
+    bool m_joinSdkSenderOnly = false;
     std::atomic<bool> m_open{false};         // Connected to target for playback
     std::atomic<bool> m_playing{false};
     std::atomic<bool> m_paused{false};

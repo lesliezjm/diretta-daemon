@@ -1731,10 +1731,18 @@ void DirettaSync::resetFailedConnection(const char* reason) {
     m_draining.store(false, std::memory_order_release);
 
     if (m_sdkOpen) {
-        // SDK close invalidates its connection and joins its own sender. This
-        // path cannot wait for an offline target's graceful acknowledgement.
         stopSdkForClose();
-        disconnectSdkForClose(false);
+        disconnectSdkForClose(DIRETTA_SDK_RELEASE_NO == 160);
+#if DIRETTA_SDK_RELEASE_NO == 160
+        m_joinSdkSenderOnly = true;
+        try {
+            connectSdk();
+        } catch (...) {
+            m_joinSdkSenderOnly = false;
+            throw;
+        }
+        m_joinSdkSenderOnly = false;
+#endif
         closeSdkForClose();
         m_sdkOpen = false;
     }
@@ -2756,6 +2764,7 @@ bool DirettaSync::getNewStream(diretta_stream& baseStream) {
 }
 
 bool DirettaSync::startSyncWorker() {
+    if (m_joinSdkSenderOnly) return false;
     m_stopRequested = false;
     return startSdkWorker();
 }
