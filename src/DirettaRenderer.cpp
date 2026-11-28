@@ -1015,6 +1015,17 @@ void DirettaRenderer::diagnosticsTestDisableSync() {
         m_direttaSync->disable();
     }
 }
+
+IPCServer::StatusSnapshot DirettaRenderer::diagnosticsTestBufferedTargetDisconnect(const std::string& path) {
+    m_direttaSync = std::make_unique<DirettaSync>();
+    m_audioEngine = std::make_unique<AudioEngine>();
+    m_audioEngine->setCurrentURI(path, {});
+    m_audioEngine->startBuffered(256 * 1024, [](const TrackInfo&) { return size_t{2048}; });
+    m_audioEngine->pause();
+    m_direttaSync->diagnosticsTestSetOpen(true);
+    cleanupDisconnectedBufferedTarget();
+    return buildStatusSnapshot();
+}
 #endif
 
 //=============================================================================
@@ -1121,6 +1132,22 @@ void DirettaRenderer::stop() {
 // Thread Functions
 //=============================================================================
 
+bool DirettaRenderer::cleanupDisconnectedBufferedTarget() {
+    if (m_audioEngine->getState() == AudioEngine::State::STOPPED || !m_direttaSync ||
+        !m_direttaSync->isOpen() || m_direttaReleased.load() || m_direttaSync->isOnline()) return false;
+
+    std::unique_lock<std::mutex> lock(m_mutex, std::try_to_lock);
+    if (lock.owns_lock() && m_audioEngine->hasBufferedSession() &&
+        m_audioEngine->getState() != AudioEngine::State::STOPPED && m_direttaSync->isOpen() &&
+        !m_direttaReleased.load() && !m_direttaSync->isOnline()) {
+        m_audioEngine->failBufferedOutput("Diretta Target disconnected");
+        m_direttaSync->resetDisconnected();
+        m_direttaReleased.store(true);
+        m_idleTimerActive.store(false);
+    }
+    return true;
+}
+
 void DirettaRenderer::audioThreadFunc() {
     if (m_config.diretta.cpuOther >= 0) pinThreadToCore(m_config.diretta.cpuOther, "Audio Thread");
     DEBUG_LOG("[Audio Thread] Started");
@@ -1165,9 +1192,9 @@ void DirettaRenderer::audioThreadFunc() {
         auto state = m_audioEngine->getState();
 
         if (m_audioEngine->hasBufferedSession()) {
-            if (!m_direttaSync || !m_direttaSync->isPlaying() ||
-                m_direttaSync->getBufferLevel() <= BUFFER_HIGH_THRESHOLD ||
-                state != AudioEngine::State::PLAYING) m_audioEngine->process(0);
+            if (!cleanupDisconnectedBufferedTarget() &&
+                (!m_direttaSync || !m_direttaSync->isPlaying() || m_direttaSync->getBufferLevel() <= BUFFER_HIGH_THRESHOLD ||
+                 state != AudioEngine::State::PLAYING)) m_audioEngine->process(0);
             auto status = buildStatusSnapshot();
             if (m_ipc && status.generation && (status.generation != lastBufferedStatus.generation ||
                 status.transport != lastBufferedStatus.transport || status.error != lastBufferedStatus.error ||

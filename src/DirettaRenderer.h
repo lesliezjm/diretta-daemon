@@ -45,12 +45,14 @@ public:
 #ifdef DIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS
     void diagnosticsTestRecordSdkError();
     void diagnosticsTestDisableSync();
+    IPCServer::StatusSnapshot diagnosticsTestBufferedTargetDisconnect(const std::string& path);
 #endif
 
 private:
     // Thread functions
     void audioThreadFunc();
     void positionThreadFunc();
+    bool cleanupDisconnectedBufferedTarget();
 
     // Helper to wait for audio callback completion
     void waitForCallbackComplete();

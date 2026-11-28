@@ -113,10 +113,21 @@ void testRendererProviderWithoutTarget() {
     unlink(socketPath.c_str());
 }
 
+void testBufferedTargetDisconnectReportsTerminalStatus() {
+    DirettaRenderer renderer(DirettaRenderer::Config{});
+    const auto status = renderer.diagnosticsTestBufferedTargetDisconnect("/diretta-test/track.wav");
+    expect(status.transport == "stopped" && status.generation > 0 && status.path == "/diretta-test/track.wav",
+           "disconnected buffered target preserves track identity and reports stopped");
+    expect(!status.sinkOnline && status.error == "Diretta Target disconnected" && status.endReason.empty(),
+           "disconnected buffered target reports a failure instead of natural completion");
+    expect(status.memoryCacheBytes == 0, "disconnected buffered target releases cache");
+}
+
 }  // namespace
 
 int main() {
     testRendererProviderWithoutTarget();
+    testBufferedTargetDisconnectReportsTerminalStatus();
 
     if (failures != 0) {
         std::cerr << failures << " test assertion(s) failed\n";

@@ -481,6 +481,7 @@ public:
     uint64_t startBuffered(size_t limitBytes, std::function<size_t(const TrackInfo&)> blockFrames);
     uint64_t queueBuffered(const std::string& path, const std::string& metadata);
     void setBufferedTransitionReady(std::function<bool(const TrackInfo&, const TrackInfo&)> callback);
+    void failBufferedOutput(std::string reason);
     BufferedStatus bufferedStatus() const;
     bool hasBufferedSession() const { return m_buffered.load(); }
     bool bufferedOutputInFlight() const { return m_bufferedOutput.load(); }

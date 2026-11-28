@@ -335,6 +335,33 @@ void startSendsFirstBlockBeforeSourceEof() {
     }
 }
 
+void bufferedDisconnectReleasesPausedSession() {
+    Bytes expected;
+    const Fixture fixture(".wav", waveFixture(16, expected, 8192));
+    constexpr size_t budget = 256 * 1024;
+    AudioEngine engine;
+    engine.setCurrentURI(fixture.path, {});
+    engine.setAudioCallback([](const AudioBuffer&, size_t, uint32_t, uint32_t, uint32_t) { return true; });
+    const auto generation = engine.startBuffered(budget, [](const TrackInfo&) { return 2048; });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!engine.bufferedStatus().ready && std::chrono::steady_clock::now() < deadline) {
+        if (!engine.process(2048)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    engine.pause();
+    const auto before = engine.bufferedStatus();
+    require(generation && before.ready && before.cacheBytes && engine.getState() == AudioEngine::State::PAUSED,
+            "expected an active paused cache before disconnect");
+
+    engine.failBufferedOutput("Diretta Target disconnected");
+    const auto after = engine.bufferedStatus();
+    require(engine.getState() == AudioEngine::State::STOPPED && !after.ready && !after.eof &&
+                after.error == "Diretta Target disconnected", "disconnect did not report an output failure");
+    require(after.generation == generation && after.position == before.position && after.cacheBytes == 0,
+            "disconnect did not preserve playback identity and release cache");
+    require(engine.startBuffered(budget, [](const TrackInfo&) { return 2048; }) > generation,
+            "restart must use a new generation");
+}
+
 void bufferedOutputMatchesDirectCallback() {
     struct Output {
         Bytes pcm;
@@ -417,13 +444,15 @@ int main(int argc, char** argv) {
         if (selected.empty() || selected == "start_publishes_before_consumer_frees_space") backgroundPublishesBeforeConsumerFreesSpace();
         if (selected.empty() || selected == "start_sends_first_block_before_source_eof") startSendsFirstBlockBeforeSourceEof();
         if (selected.empty() || selected == "buffered_output_matches_direct_callback") bufferedOutputMatchesDirectCallback();
+        if (selected.empty() || selected == "buffered_disconnect_releases_paused_session") bufferedDisconnectReleasesPausedSession();
         require(argc < 3 && (selected.empty() || selected == "legacy_output_matches_fixture" ||
                             selected == "decoded_valid_bytes_excludes_dff_scratch" ||
                             selected == "source_distinguishes_short_eof_from_read_error" ||
                             selected == "source_interrupts_http_open" ||
                             selected == "start_publishes_before_consumer_frees_space" ||
                             selected == "start_sends_first_block_before_source_eof" ||
-                            selected == "buffered_output_matches_direct_callback"), "unknown decoder output test");
+                            selected == "buffered_output_matches_direct_callback" ||
+                            selected == "buffered_disconnect_releases_paused_session"), "unknown decoder output test");
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';
         return EXIT_FAILURE;

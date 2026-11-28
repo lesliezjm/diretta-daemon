@@ -402,6 +402,7 @@ public:
 
 #ifdef DIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS
     void diagnosticsTestSetEnabled(bool enabled) noexcept;
+    void diagnosticsTestSetOpen(bool open) noexcept { m_open.store(open); }
     void diagnosticsTestSetOnline(bool online, uint64_t latencyUs) noexcept;
     void diagnosticsTestConfigurePcm(std::size_t ringSize, int bytesPerBuffer);
     void diagnosticsTestFillBuffer(std::size_t bytes);

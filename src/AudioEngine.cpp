@@ -2427,6 +2427,19 @@ AudioEngine::BufferedStatus AudioEngine::bufferedStatus() const {
     return status;
 }
 
+void AudioEngine::failBufferedOutput(std::string reason) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_buffered.load() || m_state.load() == State::STOPPED) return;
+
+    retireBufferedLocked(m_bufferedNext);
+    retireBufferedLocked(m_bufferedCurrent);
+    m_bufferedAtBoundary = false;
+    m_bufferedSeekPending = false;
+    m_bufferedStatus.ready = false;
+    m_bufferedStatus.error = std::move(reason);
+    m_state.store(State::STOPPED);
+}
+
 bool AudioEngine::processBuffered() {
     std::unique_lock<std::mutex> lock(m_mutex);
     if ((!m_bufferedCurrent && !m_bufferedAtBoundary) || m_state == State::STOPPED) return false;
