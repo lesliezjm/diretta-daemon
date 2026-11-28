@@ -334,6 +334,77 @@ void startSendsFirstBlockBeforeSourceEof() {
         require(std::equal(expected.begin(), expected.begin() + firstBytes, read.block->data.get()), "first block changed bytes");
     }
 }
+
+void bufferedOutputMatchesDirectCallback() {
+    struct Output {
+        Bytes pcm;
+        std::vector<Bytes> planes;
+        TrackInfo format;
+        size_t frames = 0;
+        bool ended = false;
+    };
+    const auto capture = [](const Fixture& fixture, bool buffered, size_t blockFrames, size_t budget) {
+        AudioEngine engine;
+        Output output;
+        engine.setAudioCallback([&](const AudioBuffer& buffer, size_t count, uint32_t rate, uint32_t bits,
+                                    uint32_t channels) {
+            output.format = engine.getCurrentTrackInfo();
+            require(output.format.sampleRate == rate && output.format.bitDepth == bits &&
+                output.format.channels == channels, "callback format disagrees with source");
+            output.frames += count;
+            if (output.format.isDSD) {
+                require(count % 8 == 0, "DSD callback lacked a full packed byte");
+                output.planes.resize(channels);
+                const size_t stride = count / 8;
+                for (size_t channel = 0; channel < channels; ++channel) {
+                    const auto* start = buffer.data() + channel * stride;
+                    output.planes[channel].insert(output.planes[channel].end(), start, start + stride);
+                }
+            } else {
+                const auto bytes = decodedValidBytes(output.format, count);
+                output.pcm.insert(output.pcm.end(), buffer.data(), buffer.data() + bytes);
+            }
+            return true;
+        });
+        engine.setTrackEndCallback([&](uint64_t) { output.ended = true; });
+        engine.setCurrentURI(fixture.path, {});
+        if (buffered) {
+            require(engine.startBuffered(budget, [blockFrames](const TrackInfo&) { return blockFrames; }) != 0,
+                    "buffered callback fixture was rejected");
+        } else {
+            require(engine.play(), "direct callback fixture was rejected");
+        }
+        const auto expires = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (engine.getState() != AudioEngine::State::STOPPED && std::chrono::steady_clock::now() < expires) {
+            if (!engine.process(blockFrames)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        require(output.ended && engine.getState() == AudioEngine::State::STOPPED, "callback did not reach track end");
+        if (buffered) {
+            const auto status = engine.bufferedStatus();
+            require(status.eof && status.error.empty() && status.cacheBytes == 0 && status.peakCacheBytes <= budget,
+                    "buffered output did not reach successful EOF inside its budget");
+        }
+        return output;
+    };
+    const auto verify = [&](const Fixture& fixture, size_t blockFrames, size_t capacity) {
+        const auto direct = capture(fixture, false, blockFrames, 0);
+        const auto buffered = capture(fixture, true, blockFrames, DecodedTrackBuffer::chargeFor(capacity));
+        require(direct.frames > 0 && direct.frames == buffered.frames, "direct and buffered callback frame counts differ");
+        require(direct.pcm == buffered.pcm && direct.planes == buffered.planes, "direct and buffered callback bytes differ");
+        require(direct.format.sampleRate == buffered.format.sampleRate && direct.format.channels == buffered.format.channels &&
+                direct.format.bitDepth == buffered.format.bitDepth && direct.format.isDSD == buffered.format.isDSD &&
+                direct.format.dsdSourceFormat == buffered.format.dsdSourceFormat, "direct and buffered callback formats differ");
+    };
+    for (const uint32_t bits : {16u, 24u, 32u}) {
+        Bytes expected;
+        const Fixture fixture(".wav", waveFixture(bits, expected));
+        verify(fixture, 2, bits == 16 ? 8 : 16);
+    }
+    const Fixture dsf(".dsf", dsfFixture());
+    const Fixture dff(".dff", dffFixture());
+    verify(dsf, 16, 4);
+    verify(dff, 16, 4);
+}
 }
 
 int main(int argc, char** argv) {
@@ -345,12 +416,14 @@ int main(int argc, char** argv) {
         if (selected.empty() || selected == "source_interrupts_http_open") bufferedSourceInterruptsHttpOpen();
         if (selected.empty() || selected == "start_publishes_before_consumer_frees_space") backgroundPublishesBeforeConsumerFreesSpace();
         if (selected.empty() || selected == "start_sends_first_block_before_source_eof") startSendsFirstBlockBeforeSourceEof();
+        if (selected.empty() || selected == "buffered_output_matches_direct_callback") bufferedOutputMatchesDirectCallback();
         require(argc < 3 && (selected.empty() || selected == "legacy_output_matches_fixture" ||
                             selected == "decoded_valid_bytes_excludes_dff_scratch" ||
                             selected == "source_distinguishes_short_eof_from_read_error" ||
                             selected == "source_interrupts_http_open" ||
                             selected == "start_publishes_before_consumer_frees_space" ||
-                            selected == "start_sends_first_block_before_source_eof"), "unknown decoder output test");
+                            selected == "start_sends_first_block_before_source_eof" ||
+                            selected == "buffered_output_matches_direct_callback"), "unknown decoder output test");
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';
         return EXIT_FAILURE;

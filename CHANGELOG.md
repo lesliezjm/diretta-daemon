@@ -10,6 +10,7 @@
 - Callback durations are bucketed in nanoseconds with eight sub-buckets per octave (relative error at most 12.5%) instead of microsecond powers of two, and bucket selection is O(1) via a leading-zero count rather than a loop over up to 32 buckets in the audio callback.
 
 ### Fixed
+- Buffered DFF playback now reports natural completion after delivering the final frame.
 - STOP responses are sent after the SDK lifecycle completes, and format-reopen failures no longer retain flags for a closed SDK session.
 - The stream-callback timer cast its measurement to microseconds, which truncates toward zero. Callbacks routinely complete in well under a microsecond, so every sample was recorded as 0 and the histogram reported a constant 1 us for p50/p95/p99. Timing is now taken in nanoseconds.
 

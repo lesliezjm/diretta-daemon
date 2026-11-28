@@ -163,7 +163,9 @@ DecoderReadResult AudioDecoder::readDecodedBlock(uint8_t* output, size_t maxFram
     auto error = bufferedReadError();
     if (!error.empty()) return {DecoderReadState::Failed, 0, 0, std::move(error)};
     if (!m_producedBufferedAudio) return {DecoderReadState::Failed, 0, 0, "source contains no audio frames"};
-    if (!m_eof) return {DecoderReadState::Failed, 0, 0, "decoder did not return audio or EOF"};
+    if (!m_eof && !(m_dffMode && m_dffDataRemaining == 0 && dsdRemainderAvailable() == 0)) {
+        return {DecoderReadState::Failed, 0, 0, "decoder did not return audio or EOF"};
+    }
     return {DecoderReadState::End, 0, 0, {}};
 }
 
