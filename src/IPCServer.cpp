@@ -21,6 +21,30 @@
 #include <algorithm>
 #include <cmath>
 
+namespace {
+std::string quotedJson(const std::string& value) {
+    std::string result = "\"";
+    for (const unsigned char character : value) {
+        if (character == '"' || character == '\\') result += '\\';
+        if (character < 0x20) {
+            char escaped[7];
+            std::snprintf(escaped, sizeof(escaped), "\\u%04x", character);
+            result += escaped;
+        } else {
+            result += static_cast<char>(character);
+        }
+    }
+    return result + '"';
+}
+
+std::string bufferedIdentity(const IPCServer::StatusSnapshot& status) {
+    std::string fields = ",\"generation\":" + std::to_string(status.generation);
+    if (!status.error.empty()) fields += ",\"error\":" + quotedJson(status.error);
+    if (!status.endReason.empty()) fields += ",\"endReason\":" + quotedJson(status.endReason);
+    return fields;
+}
+}
+
 //=============================================================================
 // Constants
 //=============================================================================
@@ -424,6 +448,22 @@ void IPCServer::processLine(int fd, const std::string& line) {
         return;
     }
 
+    if (m_callbacks.onBufferedCommand && (cmd == CMD_PLAY || cmd == CMD_SET_URI || cmd == CMD_PLAY_NOW || cmd == CMD_QUEUE_NEXT)) {
+        std::optional<MemoryPlaybackOptions> options;
+        if (line.find("memoryPlayback") != std::string::npos && !parseMemoryPlaybackOptions(line, options)) {
+            sendJson(fd, buildErrorWithCode("invalid_request", "invalid memoryPlayback settings"));
+            return;
+        }
+        const auto result = m_callbacks.onBufferedCommand(cmd, jsonGetString(line, "path"),
+                                                        jsonGetString(line, "metadata"), options);
+        if (result) {
+            if (!result->ok) sendJson(fd, buildError("buffered playback command rejected"));
+            else if (result->generation == 0) sendJson(fd, buildOk());
+            else sendJson(fd, "{\"ok\":true,\"generation\":" + std::to_string(result->generation) + "}");
+            return;
+        }
+    }
+
     if (cmd == CMD_PLAY) {
         std::string path = jsonGetString(line, "path");
         std::string metadata = jsonGetString(line, "metadata");
@@ -663,13 +703,20 @@ void IPCServer::notifyStateChange(const std::string& state) {
     broadcast(json);
 }
 
+void IPCServer::notifyBufferedState(const StatusSnapshot& status) {
+    broadcastBestEffort(buildEvent("state_change", "\"transport\":" + quotedJson(status.transport) +
+        ",\"path\":" + quotedJson(status.path) + bufferedIdentity(status)));
+}
+
 void IPCServer::notifyTrackChange(const std::string& path, uint32_t sampleRate, uint32_t bitDepth,
-                                   uint32_t channels, const std::string& format, double duration) {
+                                   uint32_t channels, const std::string& format, double duration, uint64_t generation) {
     char fields[1024];
     snprintf(fields, sizeof(fields),
-        "\"path\":\"%s\",\"sampleRate\":%u,\"bitDepth\":%u,\"channels\":%u,\"format\":\"%s\",\"duration\":%.1f",
-        path.c_str(), sampleRate, bitDepth, channels, format.c_str(), duration);
-    broadcastBestEffort(buildEvent("track_change", fields));
+        "\"sampleRate\":%u,\"bitDepth\":%u,\"channels\":%u,\"format\":\"%s\",\"duration\":%.1f",
+        sampleRate, bitDepth, channels, format.c_str(), duration);
+    auto message = std::string(fields) + ",\"path\":" + quotedJson(path);
+    if (generation) message += ",\"generation\":" + std::to_string(generation);
+    broadcastBestEffort(buildEvent("track_change", message));
 }
 
 void IPCServer::notifyPosition(double position, double duration) {
@@ -789,15 +836,22 @@ void IPCServer::sendConfigStatus(int fd) {
 std::string IPCServer::buildStatusJson(const StatusSnapshot& s) {
     char buf[1024];
     snprintf(buf, sizeof(buf),
-        "{\"transport\":\"%s\",\"path\":\"%s\",\"position\":%.1f,\"duration\":%.1f,"
+        "{\"transport\":\"%s\",\"position\":%.1f,\"duration\":%.1f,"
         "\"sampleRate\":%u,\"bitDepth\":%u,\"channels\":%u,\"format\":\"%s\","
         "\"dsdRate\":%d,\"bufferLevel\":%.2f,\"trackNumber\":%d,"
-        "\"sinkOnline\":%s,\"sinkBitDepth\":%d,\"configSchemaVersion\":1}",
-        s.transport.c_str(), s.path.c_str(), s.position, s.duration,
+        "\"sinkOnline\":%s,\"sinkBitDepth\":%d,\"configSchemaVersion\":1",
+        s.transport.c_str(), s.position, s.duration,
         s.sampleRate, s.bitDepth, s.channels, s.format.c_str(),
         s.dsdRate, s.bufferLevel, s.trackNumber,
         s.sinkOnline ? "true" : "false", s.sinkBitDepth);
-    return buf;
+    std::string result = std::string(buf) + ",\"path\":" + quotedJson(s.path);
+    if (s.memoryPlaybackVersion) result += ",\"memoryPlaybackVersion\":" + std::to_string(s.memoryPlaybackVersion);
+    if (s.generation) {
+        result += bufferedIdentity(s);
+        result += ",\"memoryCacheBytes\":" + std::to_string(s.memoryCacheBytes);
+        result += ",\"memoryCachePeakBytes\":" + std::to_string(s.memoryCachePeakBytes);
+    }
+    return result + '}';
 }
 
 std::string IPCServer::buildDiagnosticCountersJson(const DiagnosticCounters& counters) {

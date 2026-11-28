@@ -4,11 +4,14 @@
  */
 
 #include "AudioEngine.h"
+#include "BufferedAudioTrack.h"
 #include "DirettaRingBuffer.h"  // For kBitReverseLUT
 #include <iostream>
 #include <thread>
 #include <cstring>
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include "memcpyfast_audio.h"
 
 // ============================================================================
@@ -19,6 +22,12 @@
 
 extern "C" {
 #include <libavutil/opt.h>
+#include <libavutil/intreadwrite.h>
+}
+
+size_t decodedValidBytes(const TrackInfo& format, size_t frames) {
+    const size_t bytesPerChannel = format.isDSD ? frames / 8 : frames * (format.bitDepth == 16 ? 2 : 4);
+    return bytesPerChannel * format.channels;
 }
 
 // ============================================================================
@@ -60,11 +69,10 @@ AudioBuffer& AudioBuffer::operator=(AudioBuffer&& other) noexcept {
 }
 
 void AudioBuffer::resize(size_t size) {
-    if (m_data) {
-        delete[] m_data;
-    }
+    auto* replacement = new uint8_t[size];
+    delete[] m_data;
     m_size = size;
-    m_data = new uint8_t[size];
+    m_data = replacement;
 }
 
 // ============================================================================
@@ -93,14 +101,171 @@ AudioDecoder::~AudioDecoder() {
     close();
 }
 
+void AudioDecoder::enableBufferedRead(const std::atomic<bool>& cancelled, std::chrono::milliseconds idleTimeout) {
+    m_inputCancelled = &cancelled;
+    m_inputIdleTimeout = idleTimeout;
+}
+
+void AudioDecoder::beginInputOperation() {
+    m_inputTimedOut = false;
+    m_lastInputBytes = 0;
+    noteInputProgress();
+}
+
+void AudioDecoder::noteInputProgress() {
+    if (m_inputCancelled) m_inputDeadline = std::chrono::steady_clock::now() + m_inputIdleTimeout;
+}
+
+int AudioDecoder::interruptInput(void* context) {
+    auto& decoder = *static_cast<AudioDecoder*>(context);
+    if (decoder.m_inputCancelled->load()) return 1;
+    const auto* io = decoder.m_waveIO ? decoder.m_waveIO : decoder.m_dffIO ? decoder.m_dffIO :
+        (decoder.m_formatContext ? decoder.m_formatContext->pb : nullptr);
+    if (io && io->bytes_read != decoder.m_lastInputBytes) {
+        decoder.m_lastInputBytes = io->bytes_read;
+        decoder.noteInputProgress();
+    }
+    decoder.m_inputTimedOut = std::chrono::steady_clock::now() >= decoder.m_inputDeadline;
+    return decoder.m_inputTimedOut;
+}
+
+void AudioDecoder::recordInputError(int code) {
+    if (m_inputCancelled && code != AVERROR_EOF) m_inputError = m_inputTimedOut ? AVERROR(ETIMEDOUT) : code;
+}
+
+std::string AudioDecoder::bufferedReadError() const {
+    if (m_inputCancelled && m_inputCancelled->load()) return "source read cancelled";
+    if (m_inputTimedOut || m_inputError == AVERROR(ETIMEDOUT)) return "source read timed out";
+    if (m_inputError < 0) {
+        char message[AV_ERROR_MAX_STRING_SIZE];
+        av_strerror(m_inputError, message, sizeof(message));
+        return message;
+    }
+    return {};
+}
+
+DecoderReadResult AudioDecoder::readDecodedBlock(uint8_t* output, size_t maxFrames, const TrackInfo& format) {
+    if (m_inputCancelled && m_inputCancelled->load()) {
+        return {DecoderReadState::Cancelled, 0, 0, bufferedReadError()};
+    }
+    beginInputOperation();
+    if (m_waveIO) return readBufferedWave(output, maxFrames);
+    const size_t frames = readSamples(m_bufferedReadScratch, maxFrames, format.sampleRate, format.bitDepth);
+    if (m_inputCancelled && m_inputCancelled->load()) {
+        return {DecoderReadState::Cancelled, 0, 0, bufferedReadError()};
+    }
+    if (frames > 0) {
+        const size_t bytes = decodedValidBytes(format, frames);
+        std::memcpy(output, m_bufferedReadScratch.data(), bytes);
+        m_producedBufferedAudio = true;
+        return {DecoderReadState::Data, frames, bytes, {}};
+    }
+    auto error = bufferedReadError();
+    if (!error.empty()) return {DecoderReadState::Failed, 0, 0, std::move(error)};
+    if (!m_producedBufferedAudio) return {DecoderReadState::Failed, 0, 0, "source contains no audio frames"};
+    if (!m_eof) return {DecoderReadState::Failed, 0, 0, "decoder did not return audio or EOF"};
+    return {DecoderReadState::End, 0, 0, {}};
+}
+
+bool AudioDecoder::openBufferedWave(const std::string& url) {
+    const AVIOInterruptCB interrupt{interruptInput, this};
+    AVDictionary* options = nullptr;
+    av_dict_set(&options, "rw_timeout", "10000000", 0);
+    const int opened = avio_open2(&m_waveIO, url.c_str(), AVIO_FLAG_READ, &interrupt, &options);
+    av_dict_free(&options);
+    if (opened < 0) {
+        recordInputError(opened);
+        return false;
+    }
+    uint8_t header[12];
+    if (avio_read(m_waveIO, header, sizeof(header)) != sizeof(header) ||
+        std::memcmp(header, "RIFF", 4) != 0 || std::memcmp(header + 8, "WAVE", 4) != 0) return false;
+
+    bool haveFormat = false;
+    uint32_t sourceStride = 0;
+    while (!avio_feof(m_waveIO)) {
+        uint8_t chunkHeader[8];
+        if (avio_read(m_waveIO, chunkHeader, sizeof(chunkHeader)) != sizeof(chunkHeader)) break;
+        const uint32_t chunkSize = AV_RL32(chunkHeader + 4);
+        const auto start = avio_tell(m_waveIO);
+        if (std::memcmp(chunkHeader, "fmt ", 4) == 0 && chunkSize >= 16 && !haveFormat) {
+            uint8_t format[16];
+            if (avio_read(m_waveIO, format, sizeof(format)) != sizeof(format) || AV_RL16(format) != 1) return false;
+            m_trackInfo.channels = AV_RL16(format + 2);
+            m_trackInfo.sampleRate = AV_RL32(format + 4);
+            sourceStride = AV_RL16(format + 12);
+            m_trackInfo.bitDepth = AV_RL16(format + 14);
+            if (!m_trackInfo.channels || !m_trackInfo.sampleRate ||
+                (m_trackInfo.bitDepth != 16 && m_trackInfo.bitDepth != 24 && m_trackInfo.bitDepth != 32) ||
+                sourceStride != m_trackInfo.channels * m_trackInfo.bitDepth / 8) return false;
+            haveFormat = true;
+        } else if (std::memcmp(chunkHeader, "data", 4) == 0 && haveFormat) {
+            m_waveDataOffset = start;
+            m_waveDataSize = chunkSize - chunkSize % sourceStride;
+            m_waveRead = 0;
+            m_trackInfo.duration = m_waveDataSize / sourceStride;
+            m_trackInfo.isCompressed = false;
+            m_trackInfo.codec = "pcm_s" + std::to_string(m_trackInfo.bitDepth) + "le";
+            if (m_trackInfo.bitDepth == 24) m_trackInfo.s24Alignment = TrackInfo::S24Alignment::MsbAligned;
+            return true;
+        }
+        const auto next = start + chunkSize + (chunkSize % 2);
+        if (avio_seek(m_waveIO, next, SEEK_SET) != next) break;
+        noteInputProgress();
+    }
+    return false;
+}
+
+DecoderReadResult AudioDecoder::readBufferedWave(uint8_t* output, size_t frames) {
+    if (!m_waveDataSize) return {DecoderReadState::Failed, 0, 0, "source contains no audio frames"};
+    if (m_waveRead == m_waveDataSize) return {DecoderReadState::End, 0, 0, {}};
+    const size_t sourceStride = m_trackInfo.channels * m_trackInfo.bitDepth / 8;
+    const auto bytes = std::min<uint64_t>(frames * sourceStride, m_waveDataSize - m_waveRead);
+    if (m_bufferedReadScratch.size() < bytes) m_bufferedReadScratch.resize(bytes);
+    const int result = avio_read(m_waveIO, m_bufferedReadScratch.data(), static_cast<int>(bytes));
+    if (m_inputCancelled->load()) return {DecoderReadState::Cancelled, 0, 0, bufferedReadError()};
+    if (result != static_cast<int>(bytes)) {
+        recordInputError(result < 0 && result != AVERROR_EOF ? result : AVERROR_INVALIDDATA);
+        return {DecoderReadState::Failed, 0, 0, bufferedReadError()};
+    }
+    m_waveRead += bytes;
+    if (m_trackInfo.bitDepth == 24) {
+        for (size_t offset = 0; offset < bytes; offset += 3) {
+            const size_t destination = offset / 3 * 4;
+            output[destination] = 0;
+            std::memcpy(output + destination + 1, m_bufferedReadScratch.data() + offset, 3);
+        }
+    } else {
+        std::memcpy(output, m_bufferedReadScratch.data(), bytes);
+    }
+    const auto samples = bytes / sourceStride;
+    return {DecoderReadState::Data, samples, decodedValidBytes(m_trackInfo, samples), {}};
+}
+
 bool AudioDecoder::open(const std::string& url) {
     std::cout << "[AudioDecoder] Opening: " << url.substr(0, 80) << "..." << std::endl;
+
+    if (m_inputCancelled && strcasestr(url.c_str(), ".wav")) {
+        m_trackInfo = {};
+        m_inputError = 0;
+        beginInputOperation();
+        if (openBufferedWave(url)) return true;
+        if (m_waveIO) avio_closep(&m_waveIO);
+        if (m_inputCancelled->load() || m_inputTimedOut) return false;
+        m_trackInfo = {};
+    }
 
     // Open input file
     m_formatContext = avformat_alloc_context();
     if (!m_formatContext) {
         std::cerr << "[AudioDecoder] Failed to allocate format context" << std::endl;
         return false;
+    }
+    if (m_inputCancelled) {
+        m_inputError = 0;
+        m_producedBufferedAudio = false;
+        beginInputOperation();
+        m_formatContext->interrupt_callback = {interruptInput, this};
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -174,11 +339,12 @@ bool AudioDecoder::open(const std::string& url) {
         av_dict_set(&options, "buffer_size", "524288", 0);  // 512KB to absorb network jitter
         av_dict_set(&options, "http_persistent", "1", 0);
         av_dict_set(&options, "multiple_requests", "1", 0);
-        av_dict_set(&options, "ignore_eof", "1", 0);
+        if (!m_inputCancelled) av_dict_set(&options, "ignore_eof", "1", 0);
     }
 
     int ret = avformat_open_input(&m_formatContext, url.c_str(), inputFormat, &options);
     if (ret < 0) {
+        recordInputError(ret);
         char errbuf[AV_ERROR_MAX_STRING_SIZE];
         av_strerror(ret, errbuf, sizeof(errbuf));
         std::cerr << "[AudioDecoder] Failed to open input: " << url << std::endl;
@@ -189,11 +355,29 @@ bool AudioDecoder::open(const std::string& url) {
         av_dict_free(&options);
         avformat_free_context(m_formatContext);
         m_formatContext = nullptr;
+        if (m_inputCancelled && ret == AVERROR_INVALIDDATA && !m_inputCancelled->load()) {
+            beginInputOperation();
+            if (openDFF(url)) {
+                m_inputError = 0;
+                return true;
+            }
+        }
         return false;
     }
 
     // Free unused options
     av_dict_free(&options);
+
+    if (m_inputCancelled && m_formatContext->iformat && std::strcmp(m_formatContext->iformat->name, "iff") == 0) {
+        for (unsigned int index = 0; index < m_formatContext->nb_streams; ++index) {
+            const auto codec = m_formatContext->streams[index]->codecpar->codec_id;
+            if (codec == AV_CODEC_ID_DSD_MSBF || codec == AV_CODEC_ID_DSD_MSBF_PLANAR) {
+                avformat_close_input(&m_formatContext);
+                noteInputProgress();
+                return openDFF(url);
+            }
+        }
+    }
 
     // Limit probe for local servers: WAV headers are ~44 bytes, no need to
     // read megabytes. Default probesize (5MB) causes massive concurrent reads
@@ -204,7 +388,16 @@ bool AudioDecoder::open(const std::string& url) {
     }
 
     // Retrieve stream information
-    if (avformat_find_stream_info(m_formatContext, nullptr) < 0) {
+    noteInputProgress();
+    bool headerHasAudioInfo = false;
+    if (m_inputCancelled && m_formatContext->nb_streams == 1) {
+        const auto* codec = m_formatContext->streams[0]->codecpar;
+        headerHasAudioInfo = codec->codec_type == AVMEDIA_TYPE_AUDIO && codec->codec_id != AV_CODEC_ID_NONE &&
+            codec->sample_rate > 0 && codec->ch_layout.nb_channels > 0;
+    }
+    const int streamInfoResult = headerHasAudioInfo ? 0 : avformat_find_stream_info(m_formatContext, nullptr);
+    if (streamInfoResult < 0) {
+        recordInputError(streamInfoResult);
         std::cerr << "[AudioDecoder] Failed to find stream info" << std::endl;
         avformat_close_input(&m_formatContext);
         return false;
@@ -677,10 +870,12 @@ bool AudioDecoder::openDFF(const std::string& url) {
     av_dict_set(&options, "timeout", "10000000", 0);
     av_dict_set(&options, "user_agent", "DirettaRenderer/1.0", 0);
 
-    int ret = avio_open2(&m_dffIO, url.c_str(), AVIO_FLAG_READ, nullptr, &options);
+    const AVIOInterruptCB interrupt{interruptInput, this};
+    int ret = avio_open2(&m_dffIO, url.c_str(), AVIO_FLAG_READ, m_inputCancelled ? &interrupt : nullptr, &options);
     av_dict_free(&options);
 
     if (ret < 0) {
+        recordInputError(ret);
         char errbuf[AV_ERROR_MAX_STRING_SIZE];
         av_strerror(ret, errbuf, sizeof(errbuf));
         std::cerr << "[AudioDecoder] DFF: Failed to open URL: " << errbuf << std::endl;
@@ -797,6 +992,8 @@ bool AudioDecoder::openDFF(const std::string& url) {
     m_rawDSD = true;
     m_dffMode = true;
     m_dffDataRemaining = dataSize;
+    m_dffDataOffset = avio_tell(m_dffIO);
+    m_dffDataSize = dataSize;
     m_eof = false;
 
     // Pre-allocate DSD buffers
@@ -819,6 +1016,7 @@ bool AudioDecoder::openDFF(const std::string& url) {
 }
 
 void AudioDecoder::close() {
+    if (m_waveIO) avio_closep(&m_waveIO);
     if (m_swrContext) {
         swr_free(&m_swrContext);
     }
@@ -937,9 +1135,11 @@ size_t AudioDecoder::readSamples(AudioBuffer& buffer, size_t numSamples,
                 int bytesRead = avio_read(m_dffIO, tmpBuf, (int)interleavedToRead);
 
                 if (bytesRead <= 0) {
+                    recordInputError(bytesRead < 0 && bytesRead != AVERROR_EOF ? bytesRead : AVERROR_INVALIDDATA);
                     m_eof = true;
                     break;
                 }
+                noteInputProgress();
 
                 m_dffDataRemaining -= bytesRead;
                 m_packetCount++;
@@ -1010,6 +1210,7 @@ size_t AudioDecoder::readSamples(AudioBuffer& buffer, size_t numSamples,
             while (leftOffset < bytesPerChannelNeeded && !m_eof) {
                 int ret = av_read_frame(m_formatContext, m_packet);
                 if (ret < 0) {
+                    recordInputError(ret);
                     if (ret == AVERROR_EOF) {
                         m_eof = true;
                         DEBUG_LOG("[AudioDecoder] DSD: EOF reached");
@@ -1031,6 +1232,7 @@ size_t AudioDecoder::readSamples(AudioBuffer& buffer, size_t numSamples,
                     break;
                 }
 
+                noteInputProgress();
                 if (m_packet->stream_index != m_audioStreamIndex) {
                     av_packet_unref(m_packet);
                     continue;
@@ -1174,6 +1376,7 @@ size_t AudioDecoder::readSamples(AudioBuffer& buffer, size_t numSamples,
         int ret = av_read_frame(m_formatContext, m_packet);
 
         if (ret < 0) {
+            recordInputError(ret);
             // Log position when EOF occurs
             if (m_formatContext->pb && m_formatContext->pb->pos > 0) {
                 std::cout << "[AudioDecoder] Bytes read from stream: " << m_formatContext->pb->pos << std::endl;
@@ -1203,6 +1406,7 @@ size_t AudioDecoder::readSamples(AudioBuffer& buffer, size_t numSamples,
             break;
         }
 
+        noteInputProgress();
         // Skip non-audio packets
         if (m_packet->stream_index != m_audioStreamIndex) {
             av_packet_unref(m_packet);
@@ -1658,6 +1862,7 @@ void AudioEngine::setTrackChangeCallback(const TrackChangeCallback& callback) {
 
 void AudioEngine::setCurrentURI(const std::string& uri, const std::string& metadata, bool forceReopen) {
     std::lock_guard<std::mutex> lock(m_mutex);
+    stopBufferedLocked();
     m_trackGeneration.fetch_add(1, std::memory_order_acq_rel);
 
     // CRITICAL: Si on change d'URI pendant la lecture, fermer les décodeurs
@@ -1725,6 +1930,7 @@ void AudioEngine::clearNextURI() {
     // Match the audio thread's lock order (m_mutex -> m_pendingMutex) to avoid
     // deadlocks while it applies a pending queue update.
     std::lock_guard<std::mutex> lock(m_mutex);
+    retireBufferedLocked(m_bufferedNext);
     {
         std::lock_guard<std::mutex> pendingLock(m_pendingMutex);
         m_pendingNextURI.clear();
@@ -1746,8 +1952,17 @@ void AudioEngine::setSeekCompleteCallback(const SeekCompleteCallback& callback) 
     m_seekCompleteCallback = callback;
 }
 
+void AudioEngine::setBufferedTransitionReady(std::function<bool(const TrackInfo&, const TrackInfo&)> callback) {
+    m_bufferedTransitionReady = std::move(callback);
+}
+
 bool AudioEngine::play() {
     std::lock_guard<std::mutex> lock(m_mutex);
+
+    if (m_buffered.load() && m_state == State::PAUSED) {
+        m_state = State::PLAYING;
+        return true;
+    }
 
     if (m_currentURI.empty()) {
         std::cerr << "[AudioEngine] No URI set" << std::endl;
@@ -1816,6 +2031,7 @@ void AudioEngine::stop() {
     // CRITICAL: Nettoyer TOUT pour forcer réouverture au prochain play()
     std::unique_lock<std::mutex> lock(m_mutex, std::try_to_lock);
     if (lock.owns_lock()) {
+        stopBufferedLocked();
         std::cout << "[AudioEngine] Cleaning up decoders and state..." << std::endl;
 
         // Fermer les décodeurs
@@ -1860,6 +2076,7 @@ double AudioEngine::getPosition() const {
 }
 
 bool AudioEngine::process(size_t samplesNeeded) {
+    if (m_buffered.load()) return processBuffered();
     // CRITICAL: Process async seek request (lock-free check)
     // This runs in the audio thread, so we can safely take the mutex
     if (m_seekRequested.load(std::memory_order_acquire)) {
@@ -2141,6 +2358,195 @@ bool AudioEngine::process(size_t samplesNeeded) {
     return true;
 }
 
+void AudioEngine::retireBufferedLocked(std::unique_ptr<BufferedAudioTrack>& track) {
+    m_retiredBuffered.erase(std::remove_if(m_retiredBuffered.begin(), m_retiredBuffered.end(),
+        [](const auto& retired) { return retired->finished(); }), m_retiredBuffered.end());
+    if (!track) return;
+    track->cancel();
+    if (track->finished()) track.reset();
+    else m_retiredBuffered.push_back(std::move(track));
+}
+
+void AudioEngine::stopBufferedLocked() {
+    if (!m_buffered.exchange(false)) return;
+    retireBufferedLocked(m_bufferedNext);
+    retireBufferedLocked(m_bufferedCurrent);
+    m_bufferedStatus = {};
+    m_bufferedBudget.reset();
+}
+
+uint64_t AudioEngine::startBuffered(size_t limitBytes, std::function<size_t(const TrackInfo&)> blockFrames) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_currentURI.empty() || !limitBytes || !blockFrames) return 0;
+    stopBufferedLocked();
+    m_nextBufferedGeneration = std::max(m_nextBufferedGeneration, m_trackGeneration.load()) + 1;
+    const auto generation = m_nextBufferedGeneration;
+    m_trackGeneration.store(generation);
+    m_bufferedBudget = std::make_shared<DecodedTrackBudget>(limitBytes);
+    m_bufferedBlockFrames = std::move(blockFrames);
+    m_bufferedCurrent = std::make_unique<BufferedAudioTrack>(
+        m_bufferedBudget, generation, m_currentURI, m_currentMetadata, m_bufferedBlockFrames);
+    m_bufferedStatus = {generation, m_currentURI, 0, false, false, {}, {}};
+    m_bufferedFormatReady = m_bufferedAnnounced = m_bufferedSeekPending = m_bufferedNextRetried = false;
+    m_bufferedFromQueue = false;
+    m_bufferedAtBoundary = false;
+    m_bufferedCursor = m_samplesPlayed = 0;
+    m_state = State::PLAYING;
+    m_buffered.store(true);
+    m_bufferedCurrent->start();
+    return generation;
+}
+
+uint64_t AudioEngine::queueBuffered(const std::string& path, const std::string& metadata) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if ((!m_bufferedCurrent && !m_bufferedAtBoundary) || path.empty() || path == m_bufferedStatus.path) return 0;
+    retireBufferedLocked(m_bufferedNext);
+    TrackInfo format;
+    uint64_t firstFrame = 0;
+    if (!m_bufferedCurrent || !m_bufferedCurrent->format(format, firstFrame)) {
+        format.channels = 32;
+        format.bitDepth = 32;
+    }
+    const size_t reserve = DecodedTrackBuffer::chargeFor(decodedValidBytes(format, m_bufferedBlockFrames(format)));
+    const auto generation = ++m_nextBufferedGeneration;
+    m_bufferedNext = std::make_unique<BufferedAudioTrack>(
+        m_bufferedBudget, generation, path, metadata, m_bufferedBlockFrames, reserve);
+    m_bufferedNext->start();
+    return generation;
+}
+
+AudioEngine::BufferedStatus AudioEngine::bufferedStatus() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto status = m_bufferedStatus;
+    if (m_bufferedBudget) {
+        status.cacheBytes = m_bufferedBudget->usedBytes();
+        status.peakCacheBytes = m_bufferedBudget->peakBytes();
+    }
+    return status;
+}
+
+bool AudioEngine::processBuffered() {
+    std::unique_lock<std::mutex> lock(m_mutex);
+    if ((!m_bufferedCurrent && !m_bufferedAtBoundary) || m_state == State::STOPPED) return false;
+    TrackInfo format;
+    uint64_t firstFrame = 0;
+    const bool formatAvailable = m_bufferedCurrent && m_bufferedCurrent->format(format, firstFrame);
+    if (formatAvailable && !m_bufferedFormatReady) {
+        m_currentTrackInfo = format;
+        m_bufferedStatus.format = format;
+        m_bufferedCursor = firstFrame;
+        m_bufferedFormatReady = true;
+    }
+    auto read = m_bufferedAtBoundary ? DecodedRead{DecodedReadState::End, {}, 0, 0, {}}
+        : m_bufferedCurrent->read(m_bufferedCursor, formatAvailable ? m_bufferedBlockFrames(format) : 1);
+    if (m_bufferedSeekPending && read.state != DecodedReadState::Waiting) {
+        m_bufferedSeekPending = false;
+        if (m_seekCompleteCallback) {
+            const bool succeeded = read.state == DecodedReadState::Data || read.state == DecodedReadState::End;
+            const double position = format.sampleRate ? static_cast<double>(m_bufferedCursor) / format.sampleRate : 0;
+            if (succeeded) m_bufferedStatus.position = position;
+            m_seekCompleteCallback(position, succeeded);
+        }
+    }
+    if (m_state != State::PLAYING && read.state != DecodedReadState::Failed) return false;
+    if (read.state == DecodedReadState::Waiting) {
+        m_bufferedStatus.ready = false;
+        return false;
+    }
+    if (read.state == DecodedReadState::Data) {
+        const auto bytes = decodedValidBytes(format, read.frameCount);
+        if (m_buffer.size() < bytes) m_buffer.resize(bytes);
+        const auto generation = m_bufferedStatus.generation;
+        bool success = read.copyTo(m_buffer.data(), format) == bytes;
+        if (success && m_audioCallback) {
+            m_bufferedOutput.store(true);
+            lock.unlock();
+            success = m_audioCallback(m_buffer, read.frameCount, format.sampleRate, format.bitDepth, format.channels);
+            m_bufferedOutput.store(false);
+            lock.lock();
+        }
+        if (!m_bufferedCurrent || m_bufferedStatus.generation != generation || m_state != State::PLAYING) return false;
+        if (success) {
+            m_bufferedCursor += read.frameCount;
+            m_samplesPlayed = m_bufferedCursor;
+            m_bufferedStatus.position = static_cast<double>(m_bufferedCursor) / format.sampleRate;
+            m_bufferedCurrent->consumeThrough(m_bufferedCursor);
+            m_bufferedStatus.ready = true;
+            if (!m_bufferedAnnounced) {
+                m_bufferedAnnounced = true;
+                if (m_trackChangeCallback) {
+                    const auto trackNumber = m_trackNumber.load();
+                    lock.unlock();
+                    m_trackChangeCallback(trackNumber, format, format.uri, format.metadata);
+                }
+            }
+            return true;
+        }
+        read.state = DecodedReadState::Failed;
+        read.error = "could not send buffered audio to the Target";
+    }
+    if (read.state == DecodedReadState::Cancelled) return false;
+    if (read.state == DecodedReadState::Failed && m_bufferedFromQueue && !m_bufferedAnnounced && !m_bufferedNextRetried) {
+        m_bufferedNextRetried = true;
+        const auto path = m_bufferedCurrent->path();
+        const auto metadata = m_bufferedCurrent->metadata();
+        const auto generation = m_bufferedCurrent->generation();
+        retireBufferedLocked(m_bufferedCurrent);
+        m_bufferedCurrent = std::make_unique<BufferedAudioTrack>(
+            m_bufferedBudget, generation, path, metadata, m_bufferedBlockFrames);
+        m_bufferedFormatReady = false;
+        m_bufferedCurrent->start();
+        return false;
+    }
+    if (read.state == DecodedReadState::End && m_bufferedNext) {
+        if (!m_bufferedAtBoundary) {
+            retireBufferedLocked(m_bufferedCurrent);
+            m_bufferedAtBoundary = true;
+        }
+        m_bufferedNext->promote();
+        TrackInfo nextFormat;
+        uint64_t nextFrame = 0;
+        const bool nextFormatAvailable = m_bufferedNext->format(nextFormat, nextFrame);
+        if (m_bufferedNext->read(nextFrame, 1).state == DecodedReadState::Waiting) {
+            m_bufferedStatus.ready = false;
+            return false;
+        }
+        if (m_bufferedTransitionReady && nextFormatAvailable &&
+            !m_bufferedTransitionReady(m_bufferedStatus.format, nextFormat)) return false;
+        m_bufferedCurrent = std::move(m_bufferedNext);
+        m_bufferedAtBoundary = false;
+        m_bufferedStatus = {m_bufferedCurrent->generation(), m_bufferedCurrent->path(), 0, false, false, {}, {}};
+        m_currentURI = m_bufferedCurrent->path();
+        m_currentMetadata = m_bufferedCurrent->metadata();
+        m_trackGeneration.store(m_bufferedStatus.generation);
+        m_bufferedCursor = m_samplesPlayed = 0;
+        m_bufferedFormatReady = m_bufferedAnnounced = m_bufferedNextRetried = false;
+        m_bufferedFromQueue = true;
+        ++m_trackNumber;
+        return false;
+    }
+    m_bufferedStatus.ready = false;
+    const bool naturalEnd = read.state == DecodedReadState::End;
+    m_bufferedStatus.error = std::move(read.error);
+    if (naturalEnd && ++m_silenceCount <= 5) return false;
+    m_silenceCount = 0;
+    m_bufferedAtBoundary = false;
+    m_bufferedStatus.finalizing = naturalEnd;
+    m_state = State::STOPPED;
+    retireBufferedLocked(m_bufferedCurrent);
+    retireBufferedLocked(m_bufferedNext);
+    auto trackEnd = m_trackEndCallback;
+    const auto generation = m_bufferedStatus.generation;
+    lock.unlock();
+    if (trackEnd) trackEnd(generation);
+    lock.lock();
+    if (m_bufferedStatus.generation == generation) {
+        m_bufferedStatus.eof = naturalEnd;
+        m_bufferedStatus.finalizing = false;
+    }
+    return false;
+}
+
 bool AudioEngine::openCurrentTrack() {
     // Note: This function is called from play() which already holds the mutex
 
@@ -2331,6 +2737,32 @@ void AudioEngine::transitionToNextTrack() {
 }
 
 bool AudioDecoder::seek(double seconds) {
+    if (m_inputCancelled) {
+        beginInputOperation();
+        m_inputError = 0;
+    }
+    if (m_waveIO) {
+        const auto sample = std::min<long double>(seconds * m_trackInfo.sampleRate, m_trackInfo.duration);
+        const auto target = static_cast<uint64_t>(sample) * m_trackInfo.channels * m_trackInfo.bitDepth / 8;
+        const auto position = m_waveDataOffset + static_cast<int64_t>(target);
+        if (avio_seek(m_waveIO, position, SEEK_SET) != position) return false;
+        m_waveRead = target;
+        return true;
+    }
+    if (m_dffMode && m_dffIO && m_inputCancelled) {
+        const auto sample = static_cast<uint64_t>(seconds * m_trackInfo.sampleRate);
+        const auto offset = std::min<uint64_t>((sample / 8) * m_trackInfo.channels, m_dffDataSize);
+        const auto expected = m_dffDataOffset + static_cast<int64_t>(offset);
+        const auto actual = avio_seek(m_dffIO, expected, SEEK_SET);
+        if (actual != expected) {
+            if (actual < 0) recordInputError(static_cast<int>(actual));
+            return false;
+        }
+        m_dffDataRemaining = m_dffDataSize - static_cast<int64_t>(offset);
+        dsdRemainderClear();
+        m_eof = false;
+        return true;
+    }
     if (!m_formatContext || m_audioStreamIndex < 0) {
         std::cerr << "[AudioDecoder] Cannot seek: no file open" << std::endl;
         return false;
@@ -2408,6 +2840,34 @@ bool AudioDecoder::seek(double seconds) {
 // ============================================================================
 
 bool AudioEngine::seek(double seconds) {
+    if (m_buffered.load()) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!m_bufferedCurrent || m_state == State::STOPPED || !m_bufferedFormatReady ||
+            !std::isfinite(seconds) || seconds < 0) return false;
+        const auto& format = m_bufferedStatus.format;
+        if (format.duration) seconds = std::min(seconds, static_cast<double>(format.duration) / format.sampleRate);
+        const long double frame = static_cast<long double>(seconds) * format.sampleRate;
+        if (frame >= std::numeric_limits<uint64_t>::max()) return false;
+        auto target = static_cast<uint64_t>(frame);
+        if (format.isDSD) target -= target % 8;
+        const auto cached = m_bufferedCurrent->read(target, 1);
+        m_bufferedSeekPending = true;
+        m_bufferedStatus.ready = false;
+        if (m_bufferedCurrent->retainsConsumed() &&
+            (cached.state == DecodedReadState::Data || cached.state == DecodedReadState::End)) {
+            m_bufferedCursor = m_samplesPlayed = target;
+            return true;
+        }
+        retireBufferedLocked(m_bufferedCurrent);
+        const auto generation = ++m_nextBufferedGeneration;
+        m_trackGeneration.store(generation);
+        m_bufferedStatus.generation = generation;
+        m_bufferedFormatReady = false;
+        m_bufferedCurrent = std::make_unique<BufferedAudioTrack>(
+            m_bufferedBudget, generation, m_currentURI, m_currentMetadata, m_bufferedBlockFrames, 0, seconds);
+        m_bufferedCurrent->start();
+        return true;
+    }
     // CRITICAL FIX: Async seek to avoid deadlock
     // The UPnP thread calling this should not block waiting for mutex
     // Instead, we set atomic flags and let the audio thread handle the seek

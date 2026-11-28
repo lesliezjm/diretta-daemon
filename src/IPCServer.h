@@ -24,6 +24,7 @@
 #include <unordered_map>
 #include <memory>
 #include <cstdint>
+#include "MemoryPlaybackOptions.h"
 
 class IPCServer {
 public:
@@ -65,7 +66,14 @@ public:
 
     using DiscoverTargetsCallback = std::function<std::vector<TargetInfo>()>;
 
+    struct BufferedCommandResult {
+        bool ok;
+        uint64_t generation = 0;
+    };
+
     struct Callbacks {
+        std::function<std::optional<BufferedCommandResult>(const std::string&, const std::string&, const std::string&,
+            const std::optional<MemoryPlaybackOptions>&)> onBufferedCommand;
         PlayCallback onPlay;
         SetUriCallback onSetUri;
         QueueNextCallback onQueueNext;
@@ -89,6 +97,12 @@ public:
     //=========================================================================
 
     struct StatusSnapshot {
+        int memoryPlaybackVersion = 0;
+        uint64_t generation = 0;
+        std::string endReason;
+        std::string error;
+        uint64_t memoryCacheBytes = 0;
+        uint64_t memoryCachePeakBytes = 0;
         std::string transport;  // "playing", "paused", "stopped"
         std::string path;
         double position = 0.0;
@@ -139,8 +153,9 @@ public:
     //=========================================================================
 
     void notifyStateChange(const std::string& state);
+    void notifyBufferedState(const StatusSnapshot& status);
     void notifyTrackChange(const std::string& path, uint32_t sampleRate, uint32_t bitDepth,
-                           uint32_t channels, const std::string& format, double duration);
+                           uint32_t channels, const std::string& format, double duration, uint64_t generation = 0);
     void notifyPosition(double position, double duration);
     void notifySeekComplete(double position, bool ok);
 

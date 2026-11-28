@@ -11,8 +11,8 @@ This guide explains how to run the Diretta Host Daemon as a systemd service, all
 ## 🚀 Quick Installation
 
 ```bash
-# 1. Build the renderer with the pinned SDK149.8 production baseline
-make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_149_8 NOLOG=1
+# 1. Build the renderer with the pinned SDK 160.1 production baseline
+make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_160 NOLOG=1
 
 # 2.Go to systemd folder
 cd systemd

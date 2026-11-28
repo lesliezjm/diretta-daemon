@@ -67,6 +67,9 @@ private:
     bool queueNextLocked(const std::string& path, const std::string& metadata);
     bool clearNextLocked();
     bool playCurrentLocked();
+    std::optional<IPCServer::BufferedCommandResult> bufferedCommand(
+        const std::string& command, const std::string& path, const std::string& metadata,
+        const std::optional<MemoryPlaybackOptions>& options);
     bool waitForOutputReadyLocked();
     void cleanupFailedPlaybackLocked();
     bool replaceAndPlayLocked(const std::string& path, const std::string& metadata);
@@ -93,6 +96,7 @@ private:
     std::string m_currentURI;
     std::string m_currentMetadata;
     std::string m_lastS24HintKey;
+    MemoryPlaybackOptions m_memorySelection;
 
     // Callback synchronization (lock-free for hot path)
     std::atomic<bool> m_callbackRunning{false};

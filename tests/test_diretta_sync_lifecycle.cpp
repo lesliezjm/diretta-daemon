@@ -86,6 +86,21 @@ int main() {
         ++failures;
     }
     sync.disable();
+#if DIRETTA_SDK_RELEASE_NO == 160
+    for (const auto scope : {DeviceSettingScope::TARGET, DeviceSettingScope::SINK}) {
+        const auto readResult = sync.readDeviceSettings(scope, false);
+        const auto applyResult = sync.applyDeviceSettings(scope, "", {});
+        if (readResult.ok || readResult.scope != scope ||
+            readResult.errorCode != "device_settings_unavailable" ||
+            readResult.error.find("SDK 160") == std::string::npos ||
+            applyResult.ok || applyResult.scope != scope ||
+            applyResult.errorCode != "device_settings_unavailable" ||
+            applyResult.rollbackAttempted || applyResult.error != readResult.error) {
+            std::cerr << "FAIL: SDK 160 device settings must report unavailable without attempting a write\n";
+            ++failures;
+        }
+    }
+#endif
     if (failures) return EXIT_FAILURE;
     std::cout << "SDK-owned lifecycle tests passed\n";
 }

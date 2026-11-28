@@ -94,18 +94,18 @@ Check daemon logs: `sudo ./bin/DirettaRenderer --verbose`
 
 ### SDK not found
 ```bash
-make DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_149_8
+make DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_160
 ```
 
 ### SDK baseline rejected
 
-The release build requires the official `DirettaHostSDK_149_8` directory and
-`DIRETTA::ReleaseNo=149`. Re-run a clean build with that package:
+The release build requires the official `DirettaHostSDK_160` directory and
+`DIRETTA::ReleaseNo=160`. Re-run a clean build with that package:
 
 ```bash
-make DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_149_8 clean
-make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_149_8 NOLOG=1
-make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_149_8 \
+make DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_160 clean
+make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_160 NOLOG=1
+make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_160 \
   NOLOG=1 verify-build-info
 ```
 

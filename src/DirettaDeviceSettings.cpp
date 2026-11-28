@@ -1,4 +1,5 @@
 #include "DirettaDeviceSettings.h"
+#include "MemoryPlaybackOptions.h"
 
 #include <algorithm>
 #include <array>
@@ -1017,6 +1018,45 @@ bool parseDeviceSettingsReadRequest(const std::string& json,
                                     DeviceSettingsReadRequest& request,
                                     std::string& error) {
     return parseRootFields(json, request.scope, &request.defaults, nullptr, nullptr, error);
+}
+
+bool parseMemoryPlaybackOptions(const std::string& json, std::optional<MemoryPlaybackOptions>& options) {
+    options.reset();
+    JsonParser parser(json);
+    if (!parser.beginObject()) return false;
+    if (parser.endObject()) return parser.atEnd();
+    bool rootDone = false;
+    while (!rootDone) {
+        std::string key;
+        if (!parser.parseString(key) || !parser.consume(':')) return false;
+        if (key == "memoryPlayback") {
+            if (options || !parser.beginObject()) return false;
+            MemoryPlaybackOptions parsed;
+            bool haveEnabled = false;
+            bool haveSize = false;
+            bool optionsDone = false;
+            while (!optionsDone) {
+                std::string field;
+                if (!parser.parseString(field) || !parser.consume(':')) return false;
+                if (field == "enabled" && !haveEnabled) {
+                    haveEnabled = parser.parseBool(parsed.enabled);
+                    if (!haveEnabled) return false;
+                } else if (field == "loadingBufferMaxSize" && !haveSize) {
+                    haveSize = parser.parseInt(parsed.loadingBufferMaxSize);
+                    if (!haveSize || parsed.loadingBufferMaxSize < 256 || parsed.loadingBufferMaxSize % 256 != 0) return false;
+                } else {
+                    return false;
+                }
+                if (!parser.commaOrEnd('}', optionsDone)) return false;
+            }
+            if (!haveEnabled || !haveSize) return false;
+            options = parsed;
+        } else if (!parser.skipValue()) {
+            return false;
+        }
+        if (!parser.commaOrEnd('}', rootDone)) return false;
+    }
+    return parser.atEnd();
 }
 
 bool parseDeviceSettingsApplyRequest(const std::string& json,

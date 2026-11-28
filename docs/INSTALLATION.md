@@ -3,7 +3,7 @@
 ## Requirements
 
 - Linux (x86_64, aarch64, or riscv64)
-- Diretta Host SDK 149.8 (download from https://www.diretta.link)
+- Diretta Host SDK 160.1 (download from https://www.diretta.link)
 - FFmpeg 5.x (libavformat, libavcodec, libavutil, libswresample)
 - GCC/G++ 7+, GNU make, pthread
 
@@ -25,14 +25,14 @@ sudo dnf install gcc-c++ make ffmpeg-free-devel pkg-config
 
 ### 1. Obtain the Diretta SDK
 
-Download the official `DirettaHostSDK_149_8.tar.zst` package from
+Download the official `DirettaHostSDK_160_1.tar.zst` package from
 https://www.diretta.link and extract it:
 
 ```bash
-tar --use-compress-program=unzstd -xf DirettaHostSDK_149_8.tar.zst
+tar --use-compress-program=unzstd -xf DirettaHostSDK_160_1.tar.zst
 ```
 
-The directory name must be `DirettaHostSDK_149_8/`. The SDK is proprietary and
+The directory name must be `DirettaHostSDK_160/`. The SDK is proprietary and
 must be obtained separately; it is not stored or redistributed by this repo.
 
 ### 2. Build
@@ -40,13 +40,15 @@ must be obtained separately; it is not stored or redistributed by this repo.
 ```bash
 cd DirettaRendererUPnP
 
-# Clean and build the pinned SDK149.8 baseline
-make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_149_8 clean
-make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_149_8
+# Clean and build the pinned SDK 160.1 baseline
+make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_160 clean
+make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_160
 ```
 
 The binary is placed at `bin/DirettaRenderer` and its provenance is written to
 `bin/DirettaRenderer.build-info`.
+
+On Linux, run the renderer with `CAP_NET_RAW` available to the SDK. SDK 160.1 can fail in `Sync::open()` when this capability is missing.
 
 Normal builds reject other SDK packages or release numbers. For a deliberate
 development experiment only, set `DIRETTA_SDK_ALLOW_NONBASELINE=1`; do not use
@@ -75,7 +77,7 @@ Disables SDK internal logging for lower CPU usage.
 Verify a production artifact before packaging:
 
 ```bash
-make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_149_8 \
+make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_160 \
   NOLOG=1 verify-build-info
 ```
 
@@ -102,7 +104,7 @@ sudo ./bin/DirettaRenderer --verbose
 cd DirettaRendererUPnP
 
 # Build first
-make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_149_8 NOLOG=1
+make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_160 NOLOG=1
 
 # Install service
 sudo ./systemd/install-systemd.sh

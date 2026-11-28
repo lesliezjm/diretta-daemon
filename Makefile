@@ -162,11 +162,8 @@ $(info )
 DIAGNOSTICS_ONLY_TEST := $(filter bin/test_diretta_diagnostics bin/test_ipc_diagnostics bin/test_diretta_diagnostic_session,$(MAKECMDGOALS))
 ifeq ($(DIAGNOSTICS_ONLY_TEST),)
 
-# Phase 1 is intentionally a build-time baseline only.  No SDK 149 runtime
-# options are enabled here; changing the SDK must not silently change daemon
-# behaviour.
-DIRETTA_SDK_BASELINE_PACKAGE ?= 149_8
-DIRETTA_SDK_BASELINE_RELEASE ?= 149
+DIRETTA_SDK_BASELINE_PACKAGE ?= 160
+DIRETTA_SDK_BASELINE_RELEASE ?= 160
 DIRETTA_SDK_ALLOW_NONBASELINE ?= 0
 
 ifdef DIRETTA_SDK_PATH
@@ -174,8 +171,8 @@ ifdef DIRETTA_SDK_PATH
     $(info ✓ Using SDK from environment: $(SDK_PATH))
 else
     # Search for DirettaHostSDK_* in common locations
-    SDK_CANDIDATES := $(shell find $(HOME) . .. /opt $(HOME)/audio /usr/local \
-        -maxdepth 1 -type d -name 'DirettaHostSDK_*' 2>/dev/null | sort -V | tail -1)
+    SDK_CANDIDATES := $(shell find $(HOME) . .. ../diretta-deps /opt $(HOME)/audio /usr/local \
+        -maxdepth 1 -type d -name 'DirettaHostSDK_$(DIRETTA_SDK_BASELINE_PACKAGE)' 2>/dev/null | head -1)
     
     ifneq ($(SDK_CANDIDATES),)
         SDK_PATH = $(SDK_CANDIDATES)
@@ -222,7 +219,7 @@ endif
 
 ifneq ($(SDK_PACKAGE_VERSION),$(DIRETTA_SDK_BASELINE_PACKAGE))
     ifneq ($(DIRETTA_SDK_ALLOW_NONBASELINE),1)
-        $(error ❌ SDK package $(SDK_PACKAGE_VERSION) is not the required $(DIRETTA_SDK_BASELINE_PACKAGE); set DIRETTA_SDK_PATH to DirettaHostSDK_149_8 or explicitly use DIRETTA_SDK_ALLOW_NONBASELINE=1 for development only)
+        $(error ❌ SDK package $(SDK_PACKAGE_VERSION) is not the required $(DIRETTA_SDK_BASELINE_PACKAGE); set DIRETTA_SDK_PATH to DirettaHostSDK_$(DIRETTA_SDK_BASELINE_PACKAGE) or explicitly use DIRETTA_SDK_ALLOW_NONBASELINE=1 for development only)
     endif
     $(warning ⚠️  Non-baseline SDK package $(SDK_PACKAGE_VERSION) allowed by DIRETTA_SDK_ALLOW_NONBASELINE=1)
 endif
@@ -405,7 +402,7 @@ $(info ║  Solutions:                                                      ║)
 $(info ║  1. Download matching headers:                                   ║)
 $(info ║     wget https://ffmpeg.org/releases/ffmpeg-5.1.2.tar.xz         ║)
 $(info ║     tar xf ffmpeg-5.1.2.tar.xz && mv ffmpeg-5.1.2 ffmpeg-headers ║)
-$(info ║     make DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_149_8 clean      ║)
+$(info ║     make DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_$(DIRETTA_SDK_BASELINE_PACKAGE) clean        ║)
 $(info ║                                                                  ║)
 $(info ║  2. Or specify matching library path:                            ║)
 $(info ║     make FFMPEG_LIB_PATH=/path/to/ffmpeg-7.x/lib                 ║)
@@ -463,6 +460,8 @@ SOURCES = \
     $(SRCDIR)/main.cpp \
     $(SRCDIR)/DirettaRenderer.cpp \
     $(SRCDIR)/AudioEngine.cpp \
+    $(SRCDIR)/DecodedTrackBuffer.cpp \
+    $(SRCDIR)/BufferedAudioTrack.cpp \
     $(SRCDIR)/DirettaSync.cpp \
     $(SRCDIR)/DirettaDiagnostics.cpp \
     $(SRCDIR)/DirettaDiagnosticSession.cpp \
@@ -635,9 +634,9 @@ bin/test_diretta_sync_diagnostics: tests/test_diretta_sync_diagnostics.cpp src/D
 bin/test_diretta_sync_lifecycle: tests/test_diretta_sync_lifecycle.cpp src/DirettaSync.cpp src/DirettaSync.h src/DirettaDiagnostics.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp Makefile | $(BINDIR)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -DDIRETTA_SYNC_LIFECYCLE_TEST_SEAMS tests/test_diretta_sync_lifecycle.cpp src/DirettaSync.cpp src/DirettaDiagnostics.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp $(LDFLAGS) $(LIBS) -o $@
 
-bin/test_diretta_renderer_diagnostics: tests/test_diretta_renderer_diagnostics.cpp src/DirettaRenderer.cpp src/DirettaRenderer.h src/AudioEngine.cpp src/AudioEngine.h src/DirettaSync.cpp src/DirettaSync.h src/DirettaDiagnostics.cpp src/DirettaDiagnostics.h src/DirettaDiagnosticSession.cpp src/DirettaDiagnosticSession.h src/IPCServer.cpp src/IPCServer.h src/DirettaDeviceSettings.cpp src/DirettaDeviceSettings.h src/DirettaStatus.cpp src/DirettaStatus.h src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
+bin/test_diretta_renderer_diagnostics: tests/test_diretta_renderer_diagnostics.cpp src/DirettaRenderer.cpp src/DirettaRenderer.h src/AudioEngine.cpp src/AudioEngine.h src/DecodedTrackBuffer.cpp src/DecodedTrackBuffer.h src/BufferedAudioTrack.cpp src/BufferedAudioTrack.h src/DirettaSync.cpp src/DirettaSync.h src/DirettaDiagnostics.cpp src/DirettaDiagnostics.h src/DirettaDiagnosticSession.cpp src/DirettaDiagnosticSession.h src/IPCServer.cpp src/IPCServer.h src/DirettaDeviceSettings.cpp src/DirettaDeviceSettings.h src/DirettaStatus.cpp src/DirettaStatus.h src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
 	@echo "Building SDK DirettaRenderer diagnostics tests..."
-	$(CXX) $(CXXFLAGS) $(INCLUDES) -DDIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS tests/test_diretta_renderer_diagnostics.cpp src/DirettaRenderer.cpp src/AudioEngine.cpp src/DirettaSync.cpp src/DirettaDiagnostics.cpp src/DirettaDiagnosticSession.cpp src/IPCServer.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp $(LDFLAGS) $(LIBS) -o $@
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -DDIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS $(filter %.cpp,$^) $(LDFLAGS) $(LIBS) -o $@
 
 bin/test_diretta_diagnostic_session: tests/test_diretta_diagnostic_session.cpp src/DirettaDiagnosticSession.cpp src/DirettaDiagnosticSession.h Makefile | $(BINDIR)
 	@echo "Building host-only diagnostic session tests..."
@@ -647,7 +646,23 @@ TEST_TARGET = $(BINDIR)/test_audio_memory
 TEST_SOURCES = $(SRCDIR)/test_audio_memory.cpp
 TEST_OBJECTS = $(TEST_SOURCES:$(SRCDIR)/%.cpp=$(OBJDIR)/%.o)
 
+.PHONY: test-memory-playback
+test-memory-playback: $(BINDIR)/test_audio_decoder_output $(BINDIR)/test_decoded_track_buffer
+	@set -eu; case '$(MEMORY_PLAYBACK_CASE)' in \
+	  buffer_*) ./$(BINDIR)/test_decoded_track_buffer '$(MEMORY_PLAYBACK_CASE)' ;; \
+	  '') ./$(BINDIR)/test_audio_decoder_output; ./$(BINDIR)/test_decoded_track_buffer ;; \
+	  *) ./$(BINDIR)/test_audio_decoder_output '$(MEMORY_PLAYBACK_CASE)' ;; \
+	esac
+
+$(BINDIR)/test_audio_decoder_output: tests/test_audio_decoder_output.cpp src/AudioEngine.cpp src/AudioEngine.h src/DecodedTrackBuffer.cpp src/DecodedTrackBuffer.h src/BufferedAudioTrack.cpp src/BufferedAudioTrack.h Makefile | $(BINDIR)
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) $(INCLUDES) tests/test_audio_decoder_output.cpp src/AudioEngine.cpp src/DecodedTrackBuffer.cpp src/BufferedAudioTrack.cpp $(FFMPEG_LDFLAGS) -lavformat -lavcodec -lavutil -lswresample -o $@
+
+$(BINDIR)/test_decoded_track_buffer: tests/test_decoded_track_buffer.cpp src/DecodedTrackBuffer.cpp src/DecodedTrackBuffer.h src/AudioEngine.h Makefile | $(BINDIR)
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) $(FFMPEG_INCLUDES) -Isrc tests/test_decoded_track_buffer.cpp src/DecodedTrackBuffer.cpp -o $@
+
 FOCUSED_TEST_TARGETS = \
+	$(BINDIR)/test_audio_decoder_output \
+	$(BINDIR)/test_decoded_track_buffer \
 	$(BINDIR)/test_diretta_config \
 	$(BINDIR)/test_cli_config \
 	$(BINDIR)/test_transfer_profile \

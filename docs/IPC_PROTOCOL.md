@@ -109,6 +109,17 @@ use `config_status` when it is needed.
 
 ---
 
+With `memoryPlaybackVersion: 1`, `set_uri`, `play_now`, and an explicit `play`
+can carry `"memoryPlayback":{"enabled":true,"loadingBufferMaxSize":2048}`.
+The capacity is a multiple of 256 MiB with a minimum of 256 MiB. A buffered
+start acknowledges `generation` after accepting the request. `queue_next`
+also acknowledges a generation during a buffered session. Use `status` to
+follow `buffering`, `playing`, `paused`, and `stopped`. Buffered snapshots
+include `generation`, `memoryCacheBytes`, `memoryCachePeakBytes`, and optional
+`error` or `endReason:"eof"`. Buffered state events include the generation
+and path. Legacy requests keep the direct path unless a buffered URI was
+already selected by the same controller.
+
 ### `diagnostic_counters`
 
 Read-only diagnostic counters. This command is available to every connection

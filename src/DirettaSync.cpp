@@ -16,6 +16,9 @@
 
 namespace {
 
+#if DIRETTA_SDK_RELEASE_NO == 160
+constexpr char kDeviceSettingsUnavailable[] = "SDK 160 does not expose Target or Sink settings";
+#else
 class SdkDeviceSettingsBackend final : public DeviceSettingsBackend {
 public:
     SdkDeviceSettingsBackend(DIRETTA::Find& finder, const ACQUA::IPAddress& address)
@@ -90,6 +93,19 @@ private:
     ACQUA::IPAddress m_address;
     std::string m_lastError;
 };
+#endif
+
+uint16_t sdkSupportedMsModes(const DIRETTA::Sync::Info& info) {
+#if DIRETTA_SDK_RELEASE_NO == 160
+    uint16_t mode = 0;
+    if (info.checkSinkSupportMSmode1()) mode |= 0x01;
+    if (info.checkSinkSupportMSmode2()) mode |= 0x02;
+    if (info.checkSinkSupportMSmode3()) mode |= 0x04;
+    return mode;
+#else
+    return info.supportMSmode;
+#endif
+}
 
 // G1: Interruptible wait helper for format transitions
 // Uses condition variable instead of sleep_for to allow shutdown interruption
@@ -432,6 +448,10 @@ DeviceSettingsReadResult DirettaSync::readDeviceSettings(DeviceSettingScope scop
                           !m_targetAddress.is_empty_address();
     const DeviceSettingsTarget target = selectedDeviceSettingsTarget(
         selected, m_targetAddress, m_targetName, m_targetOutput, m_targetProductId);
+#if DIRETTA_SDK_RELEASE_NO == 160
+    static_cast<void>(defaults);
+    return deviceSettingsReadError(scope, target, kDeviceSettingsUnavailable);
+#else
     if (!selected) {
         DeviceSettingsAdapter adapter(nullptr, target);
         return adapter.read(scope, defaults);
@@ -452,6 +472,7 @@ DeviceSettingsReadResult DirettaSync::readDeviceSettings(DeviceSettingScope scop
     DeviceSettingsReadResult result = adapter.read(scope, defaults);
     finder.close();
     return result;
+#endif
 }
 
 DeviceSettingsApplyResult DirettaSync::applyDeviceSettings(
@@ -461,6 +482,11 @@ DeviceSettingsApplyResult DirettaSync::applyDeviceSettings(
                           !m_targetAddress.is_empty_address();
     const DeviceSettingsTarget target = selectedDeviceSettingsTarget(
         selected, m_targetAddress, m_targetName, m_targetOutput, m_targetProductId);
+#if DIRETTA_SDK_RELEASE_NO == 160
+    static_cast<void>(baselineHash);
+    static_cast<void>(changes);
+    return deviceSettingsApplyError(scope, target, kDeviceSettingsUnavailable);
+#else
     if (!selected) {
         DeviceSettingsAdapter adapter(nullptr, target);
         return adapter.apply(scope, baselineHash, changes);
@@ -481,6 +507,7 @@ DeviceSettingsApplyResult DirettaSync::applyDeviceSettings(
     DeviceSettingsApplyResult result = adapter.apply(scope, baselineHash, changes);
     finder.close();
     return result;
+#endif
 }
 
 void DirettaSync::statusUpdate() {
@@ -575,7 +602,9 @@ bool DirettaSync::openSDK() {
         opened = DIRETTA::Sync::open(
             static_cast<DIRETTA::Sync::THRED_MODE>(args.threadMode),
             ACQUA::Clock::MicroSeconds(args.infoCycleUs),
+#if DIRETTA_SDK_RELEASE_NO != 160
             args.interfaceNo,
+#endif
             args.rendererName,
             args.rendererId,
             args.cpuMain,
@@ -826,7 +855,9 @@ bool DirettaSync::discoverTarget(std::atomic<bool>* stopSignal) {
         DIRETTA::Find::Setting findSettings;
         findSettings.Loopback = false;
         findSettings.ProductID = 0;
+#if DIRETTA_SDK_RELEASE_NO != 160
         findSettings.Name = m_config.rendererName;
+#endif
         findSettings.MyID = 0;
 
         DIRETTA::Find find(findSettings);
@@ -968,7 +999,9 @@ bool DirettaSync::rediscoverSelectedTarget() {
     DIRETTA::Find::Setting findSettings;
     findSettings.Loopback = false;
     findSettings.ProductID = 0;
+#if DIRETTA_SDK_RELEASE_NO != 160
     findSettings.Name = m_config.rendererName;
+#endif
     findSettings.MyID = 0;
 
     DIRETTA::Find find(findSettings);
@@ -1104,11 +1137,7 @@ void DirettaSync::logSinkCapabilities() {
     std::cout << "[DirettaSync]   DSD LSB: " << (info.checkSinkSupportDSDlsb() ? "YES" : "NO") << std::endl;
     std::cout << "[DirettaSync]   DSD MSB: " << (info.checkSinkSupportDSDmsb() ? "YES" : "NO") << std::endl;
 
-    // SDK 149: Log supported multi-stream modes
-    // supportMSmode is a bitmask: bit0=MS1, bit1=MS2, bit2=MS3
-    // This field is populated by the SDK after the first connection completes,
-    // so it reads 0 on the very first track.
-    uint16_t msmode = info.supportMSmode;
+    uint16_t msmode = sdkSupportedMsModes(info);
     if (msmode != 0) {
         std::cout << "[DirettaSync]   MS modes supported: "
                   << ((msmode & 0x01) ? "MS1 " : "")
@@ -1215,10 +1244,9 @@ bool DirettaSync::open(const AudioFormat& format) {
             m_playing = true;
             m_paused = false;
 
-            // Log MS mode on quick resume — supportMSmode is populated after first session
             if (g_logLevel >= LogLevel::DEBUG) {
                 const auto& info = getSinkInfo();
-                uint16_t msmode = info.supportMSmode;
+                uint16_t msmode = sdkSupportedMsModes(info);
                 if (msmode != 0) {
                     const char* activeMode = "NONE";
                     if (msmode & 0x04) activeMode = "MS3";
@@ -1366,11 +1394,9 @@ bool DirettaSync::open(const AudioFormat& format) {
             return false;
         }
 
-        // Log MS mode after reopen — supportMSmode may now be populated
-        // (not available at first open, becomes available after first connection)
         if (g_logLevel >= LogLevel::DEBUG && m_hasPreviousFormat) {
             const auto& info = getSinkInfo();
-            uint16_t msmode = info.supportMSmode;
+            uint16_t msmode = sdkSupportedMsModes(info);
             if (msmode != 0) {
                 const char* activeMode = "NONE";
                 if (msmode & 0x04) activeMode = "MS3";
@@ -1510,6 +1536,7 @@ bool DirettaSync::open(const AudioFormat& format) {
             return false;
         }
 
+#if DIRETTA_SDK_RELEASE_NO != 160
         bool waited = false;
         try {
             waited = connectWait();
@@ -1523,6 +1550,7 @@ bool DirettaSync::open(const AudioFormat& format) {
             disconnect();
             return false;
         }
+#endif
     } else {
         DIRETTA_LOG("Skipping connect sequence (still connected)");
     }

@@ -15,6 +15,7 @@
 #include <ctime>
 #include <iomanip>
 #include <sstream>
+#include <fstream>
 #include <functional>
 #include <unistd.h>
 #include <cstring>
@@ -55,6 +56,38 @@ namespace FlowControl {
 
 static constexpr int IDLE_RELEASE_TIMEOUT_S = 5;
 
+namespace {
+size_t effectivePreloadBytes(int requestedMiB) {
+    std::ifstream memory("/proc/meminfo");
+    std::string line;
+    uint64_t totalMiB = 0;
+    uint64_t availableMiB = 0;
+    bool haveTotal = false;
+    bool haveAvailable = false;
+    while (std::getline(memory, line)) {
+        std::istringstream entry(line);
+        std::string name;
+        uint64_t kibibytes = 0;
+        if (!(entry >> name >> kibibytes)) continue;
+        if (name == "MemTotal:") {
+            haveTotal = true;
+            totalMiB = kibibytes / 1024;
+        } else if (name == "MemAvailable:") {
+            haveAvailable = true;
+            availableMiB = kibibytes / 1024;
+        }
+    }
+    uint64_t limitMiB = requestedMiB;
+    if (haveTotal && haveAvailable) {
+        const auto totalHeadroom = totalMiB > 1024 ? totalMiB - 1024 : 0;
+        const auto availableHeadroom = availableMiB > 512 ? availableMiB - 512 : 0;
+        const auto hostLimit = std::max<uint64_t>(256, std::min(totalHeadroom, availableHeadroom));
+        limitMiB = std::min(limitMiB, hostLimit / 256 * 256);
+    }
+    return static_cast<size_t>(std::min<uint64_t>(limitMiB, SIZE_MAX / (1024 * 1024))) * 1024 * 1024;
+}
+}
+
 //=============================================================================
 // Constructor / Destructor
 //=============================================================================
@@ -74,7 +107,8 @@ void DirettaRenderer::waitForCallbackComplete() {
     m_shutdownRequested.store(true, std::memory_order_release);
 
     auto start = std::chrono::steady_clock::now();
-    while (m_callbackRunning.load(std::memory_order_acquire)) {
+    while (m_callbackRunning.load(std::memory_order_acquire) ||
+           (m_audioEngine && m_audioEngine->bufferedOutputInFlight())) {
         std::this_thread::yield();
         auto elapsed = std::chrono::steady_clock::now() - start;
         if (elapsed > std::chrono::seconds(5)) {
@@ -92,6 +126,7 @@ void DirettaRenderer::waitForCallbackComplete() {
 
 IPCServer::StatusSnapshot DirettaRenderer::buildStatusSnapshot() {
     IPCServer::StatusSnapshot s;
+    s.memoryPlaybackVersion = 1;
 
     if (m_direttaSync) {
         s.configStatus = m_direttaSync->getStatusSnapshot();
@@ -107,9 +142,19 @@ IPCServer::StatusSnapshot DirettaRenderer::buildStatusSnapshot() {
     s.transport = (state == AudioEngine::State::PLAYING) ? "playing" :
                   (state == AudioEngine::State::PAUSED) ? "paused" : "stopped";
 
-    const auto& info = m_audioEngine->getCurrentTrackInfo();
-    s.path = info.uri;
-    s.position = m_audioEngine->getPosition();
+    const auto buffered = m_audioEngine->bufferedStatus();
+    const auto& info = buffered.generation ? buffered.format : m_audioEngine->getCurrentTrackInfo();
+    s.path = buffered.generation ? buffered.path : info.uri;
+    s.position = buffered.generation ? buffered.position : m_audioEngine->getPosition();
+    if (buffered.generation) {
+        s.generation = buffered.generation;
+        s.memoryCacheBytes = buffered.cacheBytes;
+        s.memoryCachePeakBytes = buffered.peakCacheBytes;
+        if (!buffered.ready && state == AudioEngine::State::PLAYING) s.transport = "buffering";
+        if (buffered.finalizing) s.transport = "playing";
+        if (buffered.eof && state == AudioEngine::State::STOPPED) s.endReason = "eof";
+        s.error = buffered.error;
+    }
     s.duration = (info.sampleRate > 0) ? static_cast<double>(info.duration) / info.sampleRate : 0.0;
     s.sampleRate = info.sampleRate;
     s.bitDepth = info.bitDepth;
@@ -271,6 +316,42 @@ bool DirettaRenderer::playCurrentLocked() {
 
     if (m_ipc) m_ipc->notifyStateChange("playing");
     return true;
+}
+
+std::optional<IPCServer::BufferedCommandResult> DirettaRenderer::bufferedCommand(
+    const std::string& command, const std::string& path, const std::string& metadata,
+    const std::optional<MemoryPlaybackOptions>& options) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_audioEngine) return std::nullopt;
+    using Result = IPCServer::BufferedCommandResult;
+    const auto state = m_audioEngine->getState();
+    if (command == "queue_next") {
+        if (!m_audioEngine->hasBufferedSession() || state == AudioEngine::State::STOPPED) return std::nullopt;
+        const auto generation = m_audioEngine->queueBuffered(path, metadata);
+        return Result{generation != 0, generation};
+    }
+    if (command == "set_uri" || command == "play_now") {
+        m_memorySelection = options.value_or(MemoryPlaybackOptions{});
+        if (!m_memorySelection.enabled) return std::nullopt;
+        if (!setUriLocked(path, metadata, true)) return Result{false};
+        if (command == "set_uri") return Result{true};
+    } else if (command == "play") {
+        if (!path.empty()) return std::nullopt;
+        if (state == AudioEngine::State::PAUSED && m_audioEngine->hasBufferedSession()) {
+            if (m_direttaSync && m_direttaSync->isPaused()) m_direttaSync->resumePlayback();
+            return Result{m_audioEngine->play(), m_audioEngine->bufferedStatus().generation};
+        }
+        if (state == AudioEngine::State::PLAYING && m_audioEngine->hasBufferedSession()) {
+            return Result{true, m_audioEngine->bufferedStatus().generation};
+        }
+        if (options) m_memorySelection = *options;
+        if (!m_memorySelection.enabled) return std::nullopt;
+    }
+    if (!m_direttaSync || !m_direttaSync->isEnabled() || m_currentURI.empty()) return Result{false};
+    m_idleTimerActive.store(false);
+    const auto generation = m_audioEngine->startBuffered(effectivePreloadBytes(m_memorySelection.loadingBufferMaxSize),
+        [](const TrackInfo& info) { return info.isDSD ? DirettaBuffer::calculateDsdSamplesPerCall(info.sampleRate) : size_t{2048}; });
+    return Result{generation != 0, generation};
 }
 
 bool DirettaRenderer::waitForOutputReadyLocked() {
@@ -488,7 +569,8 @@ bool DirettaRenderer::start(std::atomic<bool>* stopSignal) {
                     bool formatChanged = (currentSyncFormat.sampleRate != format.sampleRate ||
                                          currentSyncFormat.bitDepth != format.bitDepth ||
                                          currentSyncFormat.channels != format.channels ||
-                                         currentSyncFormat.isDSD != format.isDSD);
+                                         currentSyncFormat.isDSD != format.isDSD ||
+                                         (format.isDSD && currentSyncFormat.dsdFormat != format.dsdFormat));
                     if (formatChanged) {
                         std::cout << "[Callback] FORMAT CHANGE DETECTED!" << std::endl;
                         std::cout << "[Callback]   Old: " << currentSyncFormat.sampleRate << "Hz/"
@@ -501,16 +583,23 @@ bool DirettaRenderer::start(std::atomic<bool>* stopSignal) {
                         // v2.0.1 FIX: Use stopPlayback(false) to send silence before stopping
                         // This flushes the Diretta pipeline and prevents crackling on format transitions
                         // With immediate=true, no silence was sent, causing DAC sync issues
-                        m_direttaSync->stopPlayback(false);
+                        if (format.isDSD && currentSyncFormat.isDSD && currentSyncFormat.dsdFormat != format.dsdFormat) {
+                            if (!m_direttaSync->release()) return false;
+                        } else {
+                            m_direttaSync->stopPlayback(false);
+                        }
                         needsOpen = true;
                     }
                 }
 
                 if (needsOpen) {
+                    if (m_audioEngine->hasBufferedSession() && m_direttaReleased.load() && !m_direttaSync->isOnline() &&
+                        !m_direttaSync->reconnectSelectedTarget()) return false;
                     if (!m_direttaSync->open(format)) {
                         std::cerr << "[Callback] Failed to open DirettaSync" << std::endl;
                         return false;
                     }
+                    m_direttaReleased.store(false);
                     m_lastS24HintKey.clear();
                 }
 
@@ -627,7 +716,12 @@ bool DirettaRenderer::start(std::atomic<bool>* stopSignal) {
                 double durationSec = (info.sampleRate > 0) ? static_cast<double>(info.duration) / info.sampleRate : 0.0;
                 std::string fmt = info.isDSD ? "DSD" : "PCM";
                 if (m_ipc) {
-                    m_ipc->notifyTrackChange(uri, info.sampleRate, info.bitDepth, info.channels, fmt, durationSec);
+                    const auto buffered = m_audioEngine->hasBufferedSession()
+                        ? m_audioEngine->bufferedStatus() : AudioEngine::BufferedStatus{};
+                    if (!buffered.generation || buffered.path == uri) {
+                        m_ipc->notifyTrackChange(uri, info.sampleRate, info.bitDepth, info.channels, fmt, durationSec,
+                                                 buffered.generation);
+                    }
                 }
             }
         );
@@ -692,6 +786,13 @@ bool DirettaRenderer::start(std::atomic<bool>* stopSignal) {
             }
         });
 
+        m_audioEngine->setBufferedTransitionReady([this](const TrackInfo& current, const TrackInfo& next) {
+            const bool sameFormat = current.sampleRate == next.sampleRate && current.bitDepth == next.bitDepth &&
+                current.channels == next.channels && current.isDSD == next.isDSD &&
+                (!current.isDSD || current.dsdSourceFormat == next.dsdSourceFormat);
+            return sameFormat || !m_direttaSync || !m_direttaSync->isOnline() || m_direttaSync->getBufferLevel() < 0.01f;
+        });
+
         m_audioEngine->setSeekCompleteCallback([this](double position, bool ok) {
             if (m_ipc) {
                 m_ipc->notifySeekComplete(position, ok);
@@ -703,6 +804,10 @@ bool DirettaRenderer::start(std::atomic<bool>* stopSignal) {
         //=====================================================================
 
         IPCServer::Callbacks ipcCallbacks;
+        ipcCallbacks.onBufferedCommand = [this](const auto& command, const auto& path, const auto& metadata,
+                                                const auto& options) {
+            return bufferedCommand(command, path, metadata, options);
+        };
 
         ipcCallbacks.onDiagnosticStart = [this](const DiagnosticFormat& format) {
             std::lock_guard<std::mutex> lock(m_mutex);
@@ -837,6 +942,15 @@ bool DirettaRenderer::start(std::atomic<bool>* stopSignal) {
             std::cout << "[DirettaRenderer] Seek: " << seconds << "s" << std::endl;
 
             if (m_audioEngine) {
+                if (m_audioEngine->hasBufferedSession() && m_audioEngine->getState() == AudioEngine::State::PLAYING) {
+                    m_audioEngine->pause();
+                    waitForCallbackComplete();
+                    if (m_direttaSync && m_direttaSync->isPlaying()) m_direttaSync->pausePlayback();
+                    const bool accepted = m_audioEngine->seek(seconds);
+                    if (m_direttaSync && m_direttaSync->isPaused()) m_direttaSync->resumePlayback();
+                    m_audioEngine->play();
+                    return accepted;
+                }
                 return m_audioEngine->seek(seconds);
             }
             return false;
@@ -914,6 +1028,10 @@ bool DirettaRenderer::selectTarget(int targetIndex, std::atomic<bool>* stopSigna
     // m_mutex after AudioEngine released its own lock.
     if (m_audioEngine) {
         m_audioEngine->invalidateTrackEnd();
+        if (m_audioEngine->hasBufferedSession()) {
+            m_audioEngine->stop();
+            waitForCallbackComplete();
+        }
     }
 
     // Disable existing connection if any
@@ -1037,6 +1155,7 @@ void DirettaRenderer::audioThreadFunc() {
         }
     };
 
+    IPCServer::StatusSnapshot lastBufferedStatus;
     while (m_running) {
         if (!m_audioEngine) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -1044,6 +1163,21 @@ void DirettaRenderer::audioThreadFunc() {
         }
 
         auto state = m_audioEngine->getState();
+
+        if (m_audioEngine->hasBufferedSession()) {
+            if (!m_direttaSync || !m_direttaSync->isPlaying() ||
+                m_direttaSync->getBufferLevel() <= BUFFER_HIGH_THRESHOLD ||
+                state != AudioEngine::State::PLAYING) m_audioEngine->process(0);
+            auto status = buildStatusSnapshot();
+            if (m_ipc && status.generation && (status.generation != lastBufferedStatus.generation ||
+                status.transport != lastBufferedStatus.transport || status.error != lastBufferedStatus.error ||
+                status.endReason != lastBufferedStatus.endReason)) {
+                m_ipc->notifyBufferedState(status);
+                lastBufferedStatus = std::move(status);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(4));
+            continue;
+        }
 
         if (state == AudioEngine::State::PLAYING) {
             const auto& trackInfo = m_audioEngine->getCurrentTrackInfo();
@@ -1144,7 +1278,7 @@ void DirettaRenderer::positionThreadFunc() {
 
         auto state = m_audioEngine->getState();
 
-        if (state == AudioEngine::State::PLAYING) {
+        if (state == AudioEngine::State::PLAYING && !m_audioEngine->hasBufferedSession()) {
             double positionSeconds = m_audioEngine->getPosition();
             const auto& trackInfo = m_audioEngine->getCurrentTrackInfo();
             double duration = 0.0;

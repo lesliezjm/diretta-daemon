@@ -14,6 +14,7 @@ find_sdk() {
     fi
 
     for candidate in \
+        "$repo_dir/../diretta-deps/$package" \
         "$repo_dir/../../diretta-deps/$package" \
         "$repo_dir/../$package" \
         "$repo_dir/$package"; do
@@ -27,37 +28,34 @@ find_sdk() {
     exit 1
 }
 
+sdk160=$(find_sdk "${DIRETTA_SDK_160_PATH:-}" DirettaHostSDK_160)
 sdk149=$(find_sdk "${DIRETTA_SDK_149_PATH:-}" DirettaHostSDK_149_8)
-sdk148=$(find_sdk "${DIRETTA_SDK_148_PATH:-}" DirettaHostSDK_148_13)
 
 run_make() {
     make -C "$repo_dir" "$@"
 }
 
 clean_build() {
-    run_make DIRETTA_SDK_PATH="$sdk149" clean
+    run_make DIRETTA_SDK_PATH="$sdk160" clean
 }
 
 clean_build
-run_make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH="$sdk149" NOLOG=1
+run_make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH="$sdk160" NOLOG=1
 
 version_output=$("$repo_dir/bin/DirettaRenderer" --version)
 printf '%s\n' "$version_output"
-printf '%s\n' "$version_output" | grep -F 'SDK package: 149_8'
-printf '%s\n' "$version_output" | grep -F 'SDK release: 149'
+printf '%s\n' "$version_output" | grep -F 'SDK package: 160'
+printf '%s\n' "$version_output" | grep -F 'SDK release: 160'
 printf '%s\n' "$version_output" | grep -F 'SDK variant: x64-linux-15v3'
 printf '%s\n' "$version_output" | grep -F 'SDK logging: disabled'
 
-run_make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH="$sdk149" NOLOG=1 verify-build-info
+run_make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH="$sdk160" NOLOG=1 verify-build-info
 
-clean_build
-if run_make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH="$sdk148" NOLOG=1; then
-    echo "SDK148 was accepted by the SDK149 baseline build" >&2
+if run_make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH="$sdk149" NOLOG=1 verify-build-info; then
+    echo "SDK 149.8 was accepted by the SDK 160 baseline build" >&2
     exit 1
 fi
 
-clean_build
-run_make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH="$sdk149" NOLOG=1
-run_make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH="$sdk149" NOLOG=1 test
+run_make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH="$sdk160" NOLOG=1 test
 
-echo "SDK149 integration checks passed"
+echo "SDK 160.1 integration checks passed"
