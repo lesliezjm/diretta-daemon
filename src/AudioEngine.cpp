@@ -2371,6 +2371,7 @@ void AudioEngine::retireBufferedLocked(std::unique_ptr<BufferedAudioTrack>& trac
 
 void AudioEngine::stopBufferedLocked() {
     if (!m_buffered.exchange(false)) return;
+    m_bufferedOutputDeadline = {};
     retireBufferedLocked(m_bufferedNext);
     retireBufferedLocked(m_bufferedCurrent);
     m_bufferedStatus = {};
@@ -2427,10 +2428,22 @@ AudioEngine::BufferedStatus AudioEngine::bufferedStatus() const {
     return status;
 }
 
+bool AudioEngine::expireBufferedOutput(std::chrono::steady_clock::time_point now) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_buffered.load() || m_state.load() == State::STOPPED ||
+        m_bufferedOutputDeadline == std::chrono::steady_clock::time_point{} || now < m_bufferedOutputDeadline) return false;
+    failBufferedOutputLocked("Diretta output did not become ready within 12 seconds");
+    return true;
+}
+
 void AudioEngine::failBufferedOutput(std::string reason) {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (!m_buffered.load() || m_state.load() == State::STOPPED) return;
+    failBufferedOutputLocked(std::move(reason));
+}
 
+void AudioEngine::failBufferedOutputLocked(std::string reason) {
+    m_bufferedOutputDeadline = {};
     retireBufferedLocked(m_bufferedNext);
     retireBufferedLocked(m_bufferedCurrent);
     m_bufferedAtBoundary = false;
@@ -2473,12 +2486,17 @@ bool AudioEngine::processBuffered() {
         if (m_buffer.size() < bytes) m_buffer.resize(bytes);
         const auto generation = m_bufferedStatus.generation;
         bool success = read.copyTo(m_buffer.data(), format) == bytes;
+        read.block.reset();
         if (success && m_audioCallback) {
+            if (!m_bufferedAnnounced) m_bufferedOutputDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+            m_bufferedOutputGeneration.store(generation);
             m_bufferedOutput.store(true);
             lock.unlock();
             success = m_audioCallback(m_buffer, read.frameCount, format.sampleRate, format.bitDepth, format.channels);
-            m_bufferedOutput.store(false);
             lock.lock();
+            m_bufferedOutputDeadline = {};
+            m_bufferedOutputGeneration.store(0);
+            m_bufferedOutput.store(false);
         }
         if (!m_bufferedCurrent || m_bufferedStatus.generation != generation || m_state != State::PLAYING) return false;
         if (success) {

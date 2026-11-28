@@ -482,16 +482,21 @@ public:
     uint64_t queueBuffered(const std::string& path, const std::string& metadata);
     void setBufferedTransitionReady(std::function<bool(const TrackInfo&, const TrackInfo&)> callback);
     void failBufferedOutput(std::string reason);
+    bool expireBufferedOutput(std::chrono::steady_clock::time_point now);
     BufferedStatus bufferedStatus() const;
     bool hasBufferedSession() const { return m_buffered.load(); }
     bool bufferedOutputInFlight() const { return m_bufferedOutput.load(); }
+    uint64_t bufferedOutputGeneration() const { return m_bufferedOutputGeneration.load(); }
 
 private:
     bool processBuffered();
     void retireBufferedLocked(std::unique_ptr<BufferedAudioTrack>& track);
     void stopBufferedLocked();
+    void failBufferedOutputLocked(std::string reason);
     std::atomic<bool> m_buffered{false};
     std::atomic<bool> m_bufferedOutput{false};
+    std::atomic<uint64_t> m_bufferedOutputGeneration{0};
+    std::chrono::steady_clock::time_point m_bufferedOutputDeadline{};
     std::unique_ptr<BufferedAudioTrack> m_bufferedCurrent;
     std::unique_ptr<BufferedAudioTrack> m_bufferedNext;
     std::vector<std::unique_ptr<BufferedAudioTrack>> m_retiredBuffered;

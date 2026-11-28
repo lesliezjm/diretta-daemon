@@ -362,6 +362,47 @@ void bufferedDisconnectReleasesPausedSession() {
             "restart must use a new generation");
 }
 
+void bufferedFirstOutputHasDeadline() {
+    using namespace std::chrono_literals;
+    Bytes expected;
+    const Fixture fixture(".wav", waveFixture(16, expected, 8192));
+    AudioEngine engine;
+    engine.setCurrentURI(fixture.path, {});
+    std::promise<std::chrono::steady_clock::time_point> entered;
+    std::promise<void> release;
+    auto releaseOutput = release.get_future();
+    engine.setAudioCallback([&](const AudioBuffer&, size_t, uint32_t, uint32_t, uint32_t) {
+        entered.set_value(std::chrono::steady_clock::now());
+        releaseOutput.wait();
+        return true;
+    });
+    const auto generation = engine.startBuffered(256 * 1024, [](const TrackInfo&) { return 2048; });
+    auto firstOutput = entered.get_future();
+    auto processing = std::async(std::launch::async, [&] {
+        const auto deadline = std::chrono::steady_clock::now() + 2s;
+        while (!engine.process(2048) && std::chrono::steady_clock::now() < deadline &&
+               engine.getState() != AudioEngine::State::STOPPED) std::this_thread::sleep_for(1ms);
+    });
+    if (firstOutput.wait_for(2s) != std::future_status::ready) {
+        release.set_value();
+        processing.get();
+        require(false, "fixture did not hand audio to output");
+    }
+    const auto firstBlock = firstOutput.get();
+    const bool earlyExpiry = engine.expireBufferedOutput(firstBlock + 11s);
+    const bool expired = engine.expireBufferedOutput(firstBlock + 12s);
+    const auto expiredStatus = engine.bufferedStatus();
+    release.set_value();
+    processing.get();
+    const auto finalStatus = engine.bufferedStatus();
+    require(!earlyExpiry && expired, "first output must time out at 12 seconds");
+    require(expiredStatus.generation == generation && expiredStatus.error == "Diretta output did not become ready within 12 seconds" &&
+            !expiredStatus.ready && !expiredStatus.eof && expiredStatus.position == 0, "output timeout did not report the pending track failure");
+    require(expiredStatus.cacheBytes == 0, "expired output held a cache block after copying it");
+    require(!finalStatus.ready && finalStatus.position == 0 && engine.getState() == AudioEngine::State::STOPPED,
+            "late output resurrected an expired session");
+}
+
 void bufferedOutputMatchesDirectCallback() {
     struct Output {
         Bytes pcm;
@@ -445,6 +486,7 @@ int main(int argc, char** argv) {
         if (selected.empty() || selected == "start_sends_first_block_before_source_eof") startSendsFirstBlockBeforeSourceEof();
         if (selected.empty() || selected == "buffered_output_matches_direct_callback") bufferedOutputMatchesDirectCallback();
         if (selected.empty() || selected == "buffered_disconnect_releases_paused_session") bufferedDisconnectReleasesPausedSession();
+        if (selected.empty() || selected == "buffered_first_output_has_deadline") bufferedFirstOutputHasDeadline();
         require(argc < 3 && (selected.empty() || selected == "legacy_output_matches_fixture" ||
                             selected == "decoded_valid_bytes_excludes_dff_scratch" ||
                             selected == "source_distinguishes_short_eof_from_read_error" ||
@@ -452,7 +494,8 @@ int main(int argc, char** argv) {
                             selected == "start_publishes_before_consumer_frees_space" ||
                             selected == "start_sends_first_block_before_source_eof" ||
                             selected == "buffered_output_matches_direct_callback" ||
-                            selected == "buffered_disconnect_releases_paused_session"), "unknown decoder output test");
+                            selected == "buffered_disconnect_releases_paused_session" ||
+                            selected == "buffered_first_output_has_deadline"), "unknown decoder output test");
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';
         return EXIT_FAILURE;

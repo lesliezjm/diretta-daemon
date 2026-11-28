@@ -562,6 +562,11 @@ bool DirettaRenderer::start(std::atomic<bool>* stopSignal) {
                 // When transitioning DSD→PCM (or vice versa), DirettaSync may still be
                 // "playing" but with the wrong format. We must call open() to reconfigure.
                 bool needsOpen = !m_direttaSync->isPlaying();
+                const auto outputGeneration = m_audioEngine->bufferedOutputGeneration();
+                const auto outputCancelled = [&] {
+                    return outputGeneration && (m_audioEngine->getTrackGeneration() != outputGeneration ||
+                        m_audioEngine->getState() == AudioEngine::State::STOPPED);
+                };
 
                 if (!needsOpen && m_direttaSync->isOpen()) {
                     // Check if format has changed
@@ -593,15 +598,24 @@ bool DirettaRenderer::start(std::atomic<bool>* stopSignal) {
                 }
 
                 if (needsOpen) {
-                    if (m_audioEngine->hasBufferedSession() && m_direttaReleased.load() && !m_direttaSync->isOnline() &&
+                    if (outputGeneration && m_direttaReleased.load() && !m_direttaSync->isOnline() &&
                         !m_direttaSync->reconnectSelectedTarget()) return false;
+                    if (outputCancelled()) {
+                        m_direttaReleased.store(m_direttaSync->release());
+                        return false;
+                    }
                     if (!m_direttaSync->open(format)) {
                         std::cerr << "[Callback] Failed to open DirettaSync" << std::endl;
+                        return false;
+                    }
+                    if (outputCancelled()) {
+                        m_direttaReleased.store(m_direttaSync->release());
                         return false;
                     }
                     m_direttaReleased.store(false);
                     m_lastS24HintKey.clear();
                 }
+                if (outputCancelled()) return false;
 
                 // Propagate S24 alignment hint once per PCM track, even when
                 // gapless/same-format promotion avoids a DirettaSync::open().
@@ -1305,7 +1319,16 @@ void DirettaRenderer::positionThreadFunc() {
 
         auto state = m_audioEngine->getState();
 
-        if (state == AudioEngine::State::PLAYING && !m_audioEngine->hasBufferedSession()) {
+        if (m_audioEngine->hasBufferedSession()) {
+            if (m_audioEngine->expireBufferedOutput(std::chrono::steady_clock::now())) {
+                const auto status = buildStatusSnapshot();
+                if (status.generation && !status.error.empty()) m_ipc->notifyBufferedState(status);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            continue;
+        }
+
+        if (state == AudioEngine::State::PLAYING) {
             double positionSeconds = m_audioEngine->getPosition();
             const auto& trackInfo = m_audioEngine->getCurrentTrackInfo();
             double duration = 0.0;
