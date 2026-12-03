@@ -55,8 +55,9 @@ public:
 
     bool send_receive(ACQUA::Array<ACQUA::EthernetBuffer*>& send, ACQUA::Clock deadline,
                       ACQUA::Array<ACQUA::EthernetBuffer*>& receive, ACQUA::IPAddress* from,
-                      ACQUA::EthernetSocket*) override {
-        return socket_.exchange(port_, send, deadline, receive, from);
+                      ACQUA::EthernetSocket* receiver) override {
+        auto* companion = dynamic_cast<DiscoverySocket*>(receiver);
+        return socket_.exchange(port_, send, deadline, receive, from, companion ? companion->port_ : 0);
     }
     std::uint32_t get_sendbuffer_listcount() override { return socket_.get_sendbuffer_listcount(); }
     bool get_sendbuffer_empty() const override { return socket_.get_sendbuffer_empty(); }
@@ -97,11 +98,19 @@ ACQUA::EthernetSocket* dedicatedNicSocket() {
     return dedicatedNic ? dedicatedNic->control() : nullptr;
 }
 
+ACQUA::EthernetSocket* createDedicatedNicSocket() {
+#if DIRETTA_SDK_RELEASE_NO == 160
+    if (dedicatedNic) return createDedicatedSocket(false);
+#endif
+    return nullptr;
+}
+
 void addDedicatedNicStatus(DirettaStatusSnapshot& status) {
     if (!dedicatedNic) return;
     status.runtime.nicModeEffective = "dpdk";
     const auto counters = static_cast<dpdk_lite::DpdkEthernetSocket*>(dedicatedNic->control())->counters();
     status.runtime.dpdkSent = counters.sent;
+    status.runtime.dpdkDdsSent = counters.ddsSent;
     status.runtime.dpdkReceived = counters.received;
     status.runtime.dpdkDropped = counters.dropped;
 }

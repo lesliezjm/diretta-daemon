@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <strings.h>
 #include <sched.h>
 #include <vector>
@@ -94,6 +95,12 @@ std::unique_ptr<IDpdkPort> openDpdkPort(const std::string& pci, const std::strin
     std::vector<std::string> args{"DirettaRenderer", "--lcores", "0@" + std::to_string(cpu),
         "--in-memory", "--file-prefix", "purealbum", "--huge-dir", "/dev/hugepages",
         "-a", pci, "--log-level", "4"};
+    std::ifstream device("/sys/bus/pci/devices/" + pci + "/device");
+    std::string deviceId;
+    if (device >> deviceId; deviceId == "0x1a1d") {
+        // The verified I219-V port uses MSI rather than MSI-X.
+        args.insert(args.end(), {"--vfio-intr", "msi", "--iova-mode", "pa"});
+    }
     std::vector<char*> argv;
     for (auto& argument : args) argv.push_back(argument.data());
     const int argc = argv.size();
@@ -153,7 +160,11 @@ std::unique_ptr<IDpdkPort> openDpdkPort(const std::string& pci, const std::strin
     }
     rte_eth_link link{};
     for (int attempt = 0; attempt < 30; ++attempt) {
-        if (rte_eth_link_get_nowait(portId, &link) == 0 && link.link_status) return port;
+        if (rte_eth_link_get_nowait(portId, &link) == 0 && link.link_status) {
+            // Give the switch time to forward on the reclaimed link.
+            rte_delay_us_sleep(2000000);
+            return port;
+        }
         rte_delay_us_sleep(100000);
     }
     error = "dedicated NIC link did not come up";

@@ -223,9 +223,16 @@ int main(int argc, char* argv[]) {
     // A running IPC socket is not enough to prove the dedicated transport
     // works. Let the appliance rebind the port if startup cannot discover
     // any Target through the DPDK path.
-    if (parsed.config.diretta.nicMode == NicMode::Dpdk && DirettaSync::discoverTargets().empty()) {
-        std::cerr << "DPDK startup found no reachable Diretta Target" << std::endl;
-        return 78;
+    if (parsed.config.diretta.nicMode == NicMode::Dpdk) {
+        bool reachable = false;
+        for (int attempt = 0; attempt < 3 && !reachable; ++attempt) {
+            if (attempt) std::this_thread::sleep_for(std::chrono::seconds(2));
+            reachable = !DirettaSync::discoverTargets().empty();
+        }
+        if (!reachable) {
+            std::cerr << "DPDK startup found no reachable Diretta Target" << std::endl;
+            return 78;
+        }
     }
 
     DirettaRenderer::Config config = parsed.config;

@@ -613,7 +613,7 @@ bool DirettaSync::openSDK() {
             args.cpuOtherRange,
             static_cast<DIRETTA::Sync::MSMODE>(sdkMsModeValue(args.msModeRequest))
 #if DIRETTA_SDK_RELEASE_NO == 160
-            , false, dedicatedNicSocket(), dedicatedNicSocket()
+            , false, createDedicatedNicSocket(), createDedicatedNicSocket()
 #endif
         );
     } catch (...) {

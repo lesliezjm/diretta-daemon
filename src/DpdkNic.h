@@ -40,4 +40,6 @@ private:
 // The renderer uses one transport for startup discovery and all playback sessions.
 bool initializeDedicatedNic(const DirettaConfig& config, std::string& reason);
 ACQUA::EthernetSocket* dedicatedNicSocket();
+// Sync owns both adapters passed to open(), so each gets its own handle.
+ACQUA::EthernetSocket* createDedicatedNicSocket();
 void addDedicatedNicStatus(DirettaStatusSnapshot& status);

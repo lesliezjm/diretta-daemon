@@ -100,7 +100,7 @@ void testLogicalSocketDoesNotStealPlaybackReplies() {
     auto buffer = std::unique_ptr<ACQUA::EthernetBuffer>(socket.alloc(nullptr, 16, false));
     auto* ptr = buffer.get();
     ACQUA::Array<ACQUA::EthernetBuffer*> send(nullptr, 0), receive(&ptr, 1);
-    expect(!socket.exchange(discoveryPort, send, ACQUA::Clock(), receive, nullptr),
+    expect(socket.exchange(discoveryPort, send, ACQUA::Clock(), receive, nullptr) && buffer->Len == 0,
            "discovery does not receive control traffic addressed to playback");
     expect(socket.send_receive(send, ACQUA::Clock(), receive, nullptr, nullptr),
            "playback receives the queued control frame");
@@ -129,7 +129,7 @@ void testControlReplyIsDeliveredToSdk() {
     dpdk_lite::DpdkEthernetSocket socket(port);
     const dpdk_lite::MacAddr peerMac{{0x02, 0, 0, 0, 0, 9}};
     const auto peer = dpdk_lite::Ipv6Addr::fromLinkLocalEui64(peerMac);
-    const std::uint8_t payload[] = {'p', 'o', 'n', 'g'};
+    const std::uint8_t payload[32] = {'p', 'o', 'n', 'g'};
     std::uint8_t frame[128];
     const auto size = dpdk_lite::buildUdpFrame(frame, sizeof(frame), port.mac(), peerMac, peer,
         port.linkLocal(), 19665, socket.kControlLocalPort, payload, sizeof(payload));
@@ -139,12 +139,12 @@ void testControlReplyIsDeliveredToSdk() {
     ACQUA::Array<ACQUA::EthernetBuffer*> send(nullptr, 0), receive(&ptr, 1);
     ACQUA::IPAddress from;
     expect(socket.send_receive(send, ACQUA::Clock(), receive, &from, nullptr), "UDP reply delivered");
-    expect(buffer->Len == 4 && std::memcmp(buffer->Buf, payload, 4) == 0, "UDP reply payload");
+    expect(buffer->Len == sizeof(payload) && std::memcmp(buffer->Buf, payload, sizeof(payload)) == 0, "UDP reply payload");
     expect(from.get_port_host() == 19665 && from.get_V6_host(0) == 0xfe80, "UDP source preserved");
 
     frame[size - 1] ^= 1;
     port.incoming.emplace_back(frame, frame + size);
-    expect(!socket.send_receive(send, ACQUA::Clock(), receive, &from, nullptr),
+    expect(socket.send_receive(send, ACQUA::Clock(), receive, &from, nullptr) && buffer->Len == 0,
            "a corrupted UDP datagram is rejected");
 }
 
@@ -161,6 +161,19 @@ void testRawPacketIsSentVerbatim() {
     expect(sock.sendList(list, 0, rdata), "raw send succeeds");
     expect(port.sent.size() == 1 && port.sent[0].size() == 4, "raw bytes go out unchanged");
     delete buf;
+}
+
+void testDdsTxCountsFramesOnTheWire() {
+    FakePort port(2);
+    dpdk_lite::DpdkEthernetSocket socket(port);
+    port.sent.clear();
+    const std::uint8_t dds[64]{0x02, 0, 0, 0, 0, 9, 0x02, 0, 0, 0, 0, 2, 0xcb, 0x4b};
+    auto frame = std::unique_ptr<ACQUA::EthernetBuffer>(socket.alloc(nullptr, sizeof(dds), true));
+    std::memcpy(frame->Buf, dds, sizeof(dds));
+    const std::vector<ACQUA::EthernetBuffer*> send{frame.get()};
+    ACQUA::Array<ACQUA::EthernetBuffer*> receive(nullptr, 0);
+    expect(socket.sendList(send, 0, receive), "DDS frame sent");
+    expect(socket.counters().ddsSent == 1, "DDS frame counted separately from control packets");
 }
 
 void testNeighborSolicitationIsAnswered() {
@@ -208,6 +221,7 @@ int main() {
     testNeighborGroupMembershipIsAnnounced();
     testControlReplyIsDeliveredToSdk();
     testRawPacketIsSentVerbatim();
+    testDdsTxCountsFramesOnTheWire();
     testNeighborSolicitationIsAnswered();
     testUnrelatedTrafficIsDropped();
     if (failures != 0) { std::cerr << failures << " failure(s)\n"; return 1; }

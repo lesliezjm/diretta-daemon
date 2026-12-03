@@ -9,6 +9,8 @@
 namespace dpdk_lite {
 namespace {
 
+constexpr std::uint32_t kDedicatedInterface = 2;
+
 // ACQUA::EthernetBuffer 的载荷跟随对象分配；这里用一块固定容量的内存池，
 // 生命周期与 buffer 一致（和 UDPV6EBuffer 的做法一致：alloc 时取内存）。
 // ACQUA::EthernetBuffer 的载荷由对象自己持有。基类有默认构造函数，
@@ -191,8 +193,11 @@ bool DpdkEthernetSocket::sendFrames(const std::vector<ACQUA::EthernetBuffer*>& l
         if (buf->Off < 0 || buf->Len < 0 || buf->Off > buf->Size || buf->Len > buf->Size - buf->Off) return false;
         auto* ext = dynamic_cast<DpdkBuffer*>(buf);
         if (ext != nullptr && ext->isRaw()) {
-            if (!port_.send(buf->Buf + buf->Off, static_cast<std::size_t>(buf->Len))) return false;
+            const auto* frame = buf->Buf + buf->Off;
+            if (!port_.send(frame, static_cast<std::size_t>(buf->Len))) return false;
             ++counters_.sent;
+            if (buf->Len >= 14 && frame[12] == 0xcb && frame[13] == 0x4b)
+                ++counters_.ddsSent;
             continue;
         }
 
@@ -263,7 +268,7 @@ void DpdkEthernetSocket::removeEndpoint(std::uint16_t port) {
 
 bool DpdkEthernetSocket::exchange(std::uint16_t port, ACQUA::Array<ACQUA::EthernetBuffer*>& send,
                                  ACQUA::Clock deadline, ACQUA::Array<ACQUA::EthernetBuffer*>& receive,
-                                 ACQUA::IPAddress* from) {
+                                 ACQUA::IPAddress* from, std::uint16_t receivePort) {
     std::vector<ACQUA::EthernetBuffer*> list;
     for (std::size_t i = 0; i < send.size(); ++i) list.push_back(send[i]);
     bool sent;
@@ -273,17 +278,29 @@ bool DpdkEthernetSocket::exchange(std::uint16_t port, ACQUA::Array<ACQUA::Ethern
         receiveOne();
     }
     if (receive.empty()) return sent;
+    for (std::size_t i = 0; i < receive.size(); ++i)
+        if (receive[i]) receive[i]->Len = 0;
+
+    // SDK 160 can pass a deadline already in the past when starting a
+    // receive after sending a request. Give the peer one bounded reply window.
+    const auto now = ACQUA::Clock::now();
+    if (deadline != ACQUA::Clock() && deadline < now)
+        deadline = now + ACQUA::Clock::MilliSeconds(120);
     do {
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            auto& queue = endpoints_.at(port);
+            const auto endpoint = endpoints_.find(receivePort ? receivePort : port);
+            if (endpoint == endpoints_.end()) return false;
+            auto& queue = endpoint->second;
             std::size_t delivered = 0;
             for (std::size_t i = 0; i < receive.size() && !queue.empty(); ++i) {
                 auto* buf = receive[i];
                 if (!buf) continue;
                 auto packet = std::move(queue.front());
                 queue.pop_front();
-                if (packet.payload.size() > static_cast<std::size_t>(buf->Size)) {
+                const auto capacity = std::max<std::size_t>(packet.payload.size(), port_.mtu());
+                if (capacity > static_cast<std::size_t>(buf->Size) &&
+                    !buf->alloc(static_cast<std::int32_t>(capacity), 0)) {
                     ++counters_.dropped;
                     continue;
                 }
@@ -295,6 +312,7 @@ bool DpdkEthernetSocket::exchange(std::uint16_t port, ACQUA::Array<ACQUA::Ethern
                         from->set_V6_host(seg, (std::uint16_t(packet.source.b[2*seg]) << 8) |
                                                   packet.source.b[2*seg+1]);
                     from->set_port_host(packet.sourcePort);
+                    from->set_ifno(kDedicatedInterface);
                 }
                 ++delivered;
             }
@@ -305,7 +323,8 @@ bool DpdkEthernetSocket::exchange(std::uint16_t port, ACQUA::Array<ACQUA::Ethern
         std::lock_guard<std::mutex> lock(mutex_);
         receiveOne();
     } while (true);
-    return false;
+    // The SDK treats a false return as a socket failure, not a timeout.
+    return sent;
 }
 
 std::uint32_t DpdkEthernetSocket::get_sendbuffer_listcount() { return 0; }
@@ -348,6 +367,7 @@ ACQUA::EthernetBuffer* DpdkEthernetSocket::alloc(std::uint8_t* b, std::int32_t s
     // 存储由 buffer 自己持有，不要另外 new 一块再传进去（会漏）。
     auto* buf = new DpdkBuffer(b, s > 0 ? s : 2048, raw);
     buf->Off = 0;
+    buf->Len = s > 0 ? s : 0;
     return buf;
 }
 
@@ -362,6 +382,7 @@ bool DpdkEthernetSocket::getIfList(ACQUA::EthernetInterfases& adList, bool) {
     const auto* a = addr.b;
     auto seg = [a](int i) { return static_cast<std::uint16_t>((a[2 * i] << 8) | a[2 * i + 1]); };
     ACQUA::IPAddress key(seg(0), seg(1), seg(2), seg(3), seg(4), seg(5), seg(6), seg(7), 0);
+    key.set_ifno(kDedicatedInterface);
     adList[key] = info;
     return true;
 }

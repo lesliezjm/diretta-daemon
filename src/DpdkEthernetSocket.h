@@ -31,6 +31,7 @@ public:
 
     struct Counters {
         std::uint64_t sent = 0;
+        std::uint64_t ddsSent = 0;
         std::uint64_t received = 0;
         std::uint64_t dropped = 0;
         std::uint64_t neighborReplies = 0;
@@ -47,7 +48,8 @@ public:
     std::uint16_t createEndpoint();
     void removeEndpoint(std::uint16_t port);
     bool exchange(std::uint16_t port, ACQUA::Array<ACQUA::EthernetBuffer*>& send, ACQUA::Clock deadline,
-                  ACQUA::Array<ACQUA::EthernetBuffer*>& receive, ACQUA::IPAddress* from);
+                  ACQUA::Array<ACQUA::EthernetBuffer*>& receive, ACQUA::IPAddress* from,
+                  std::uint16_t receivePort = 0);
     bool raw_connect(std::uint16_t ifno) override;
     ACQUA::EthernetBuffer* alloc(std::uint8_t* b, std::int32_t s, bool raw) override;
     bool getIfList(ACQUA::EthernetInterfases& adList, bool loop) override;

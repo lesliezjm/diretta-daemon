@@ -12,6 +12,7 @@
 - Callback durations are bucketed in nanoseconds with eight sub-buckets per octave (relative error at most 12.5%) instead of microsecond powers of two, and bucket selection is O(1) via a leading-zero count rather than a loop over up to 32 buckets in the audio callback.
 
 ### Fixed
+- Match SDK 160.1 receive buffer and timeout behavior over DPDK, and give Sync independent control and raw socket handles.
 - Wait for the SDK 160 sender to exit before releasing connection resources after a failed Target warmup or disconnect.
 - Report a buffered Target startup timeout after 12 seconds and discard results from an expired output attempt.
 - Stop buffered playback and release both track caches when an open Diretta Target disconnects during pause or buffering.

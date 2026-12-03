@@ -34,7 +34,7 @@ void writeHeaders(std::uint8_t* out, MacAddr dstMac, MacAddr srcMac, Ipv6Addr sr
     ip[0] = 0x60;  // version 6, traffic class 0, flow label 0
     put16(ip + 4, payloadLen);
     ip[6] = nextHeader;
-    ip[7] = nextHeader == kNextHeaderIcmpV6 ? 255 : 64;  // hop limit
+    ip[7] = nextHeader == kNextHeaderIcmpV6 ? 255 : (dst.isMulticast() ? 1 : 64);  // hop limit
     std::memcpy(ip + 8, src.b, 16);
     std::memcpy(ip + 24, dst.b, 16);
 }
