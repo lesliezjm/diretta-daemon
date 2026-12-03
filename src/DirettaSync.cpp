@@ -1,3 +1,4 @@
+#include "DpdkNic.h"
 /**
  * @file DirettaSync.cpp
  * @brief Unified Diretta sync implementation
@@ -610,7 +611,11 @@ bool DirettaSync::openSDK() {
             args.cpuMain,
             args.cpuOther,
             args.cpuOtherRange,
-            static_cast<DIRETTA::Sync::MSMODE>(sdkMsModeValue(args.msModeRequest)));
+            static_cast<DIRETTA::Sync::MSMODE>(sdkMsModeValue(args.msModeRequest))
+#if DIRETTA_SDK_RELEASE_NO == 160
+            , false, dedicatedNicSocket(), dedicatedNicSocket()
+#endif
+        );
     } catch (...) {
         m_diagnostics.recordSdkError();
         throw;
@@ -2920,4 +2925,11 @@ unsigned int DirettaSync::calculateCycleTime(uint32_t sampleRate, int channels, 
         return m_config.cycleTimeUs;
     }
     return m_calculator->calculate(sampleRate, channels, bitsPerSample);
+}
+
+
+DirettaStatusSnapshot DirettaSync::getStatusSnapshot() const {
+    auto snapshot = m_statusStore.snapshot();
+    addDedicatedNicStatus(snapshot);
+    return snapshot;
 }

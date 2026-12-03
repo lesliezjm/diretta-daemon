@@ -155,6 +155,29 @@ void testJsonEscaping() {
            "JSON escaping protects quotes, slashes, and controls");
 }
 
+void testDedicatedNicConfig() {
+    const auto defaults = parseConfig({}, 8);
+    expect(defaults.config.nicMode == NicMode::Kernel, "kernel NIC by default");
+    const auto dpdk = parseConfig({{"NIC_MODE", "dpdk"}, {"DPDK_PCI", "0000:00:1f.6"},
+                                   {"DPDK_MAC", "08:bf:b8:c9:15:b2"}}, 8);
+    expect(dpdk.ok && dpdk.config.nicMode == NicMode::Dpdk, "valid dedicated NIC");
+    expectRejected({{"NIC_MODE", "dpdk"}}, "missing DPDK identity");
+    expectRejected({{"NIC_MODE", "invalid"}}, "invalid NIC mode");
+    expectRejected({{"NIC_MODE", "dpdk"}, {"DPDK_PCI", "00:1f"},
+                    {"DPDK_MAC", "08:bf:b8:c9:15:b2"}}, "invalid PCI address");
+    expectRejected({{"NIC_MODE", "dpdk"}, {"DPDK_PCI", "0000:00:ff.0"},
+                    {"DPDK_MAC", "08:bf:b8:c9:15:b2"}}, "invalid PCI device number");
+    expectRejected({{"NIC_MODE", "dpdk"}, {"DPDK_PCI", "0000:00:1f.6"},
+                    {"DPDK_MAC", "bad"}}, "invalid MAC address");
+    char program[] = "DirettaRenderer";
+    char option1[] = "--nic-mode", value1[] = "dpdk";
+    char option2[] = "--dpdk-pci", value2[] = "0000:00:1f.6";
+    char option3[] = "--dpdk-mac", value3[] = "08:bf:b8:c9:15:b2";
+    char* argv[] = {program, option1, value1, option2, value2, option3, value3};
+    const auto command = parseCommandLine(7, argv, 8);
+    expect(command.ok && command.config.diretta.dpdkPci == value2, "DPDK command-line options");
+}
+
 }  // namespace
 
 int main() {
@@ -163,6 +186,7 @@ int main() {
     testCanonicalEnums();
     testStrictRejection();
     testJsonEscaping();
+    testDedicatedNicConfig();
 
     if (failures != 0) {
         std::cerr << failures << " test assertion(s) failed\n";

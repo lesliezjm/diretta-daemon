@@ -33,6 +33,8 @@ enum class MsModeRequest {
     MS3,
 };
 
+enum class NicMode { Kernel, Dpdk };
+
 struct ConfigValueSource {
     enum Value {
         DAEMON_DEFAULT,
@@ -44,6 +46,9 @@ struct ConfigValueSource {
 };
 
 struct DirettaConfig {
+    NicMode nicMode = NicMode::Kernel;
+    std::string dpdkPci;
+    std::string dpdkMac;
     int threadMode = 1;
     unsigned int cycleTimeUs = 10000;
     bool cycleTimeAuto = true;

@@ -1,3 +1,4 @@
+#include "DpdkNic.h"
 /**
  * @file main.cpp
  * @brief Main entry point for Diretta Host Daemon
@@ -128,6 +129,9 @@ static void printHelp(const char* program) {
               << "  --pcm-output-mode <mode> auto|force16|force24|force32|prefer32\n"
               << "  --target-profile-limit <0..1000000>  TargetProfile limit in microseconds\n"
               << "  --ms-mode <mode>          Request: auto|none|ms1|ms2|ms3; effective MS mode is read-only\n"
+              << "  --nic-mode <mode>         Network mode: kernel|dpdk\n"
+              << "  --dpdk-pci <address>      Dedicated NIC PCI address\n"
+              << "  --dpdk-mac <address>      Dedicated NIC MAC address\n"
               << "  --renderer-name <name>   SDK host identity\n"
               << "  --cpu-audio <-1|online>  SDK audio CPU; -1 means unpinned\n"
               << "  --cpu-other <-1|online>  SDK other CPU; -1 means unpinned\n"
@@ -206,9 +210,22 @@ int main(int argc, char* argv[]) {
         printVersion();
         return 0;
     }
+    std::string nicError;
+    if (!initializeDedicatedNic(parsed.config.diretta, nicError)) {
+        std::cerr << "DPDK initialization failed: " << nicError << std::endl;
+        return 78;
+    }
     if (parsed.action == CommandAction::LIST_TARGETS) {
         listTargets();
         return 0;
+    }
+
+    // A running IPC socket is not enough to prove the dedicated transport
+    // works. Let the appliance rebind the port if startup cannot discover
+    // any Target through the DPDK path.
+    if (parsed.config.diretta.nicMode == NicMode::Dpdk && DirettaSync::discoverTargets().empty()) {
+        std::cerr << "DPDK startup found no reachable Diretta Target" << std::endl;
+        return 78;
     }
 
     DirettaRenderer::Config config = parsed.config;
@@ -290,6 +307,7 @@ int main(int argc, char* argv[]) {
     }
 
     std::cout << "\nRenderer stopped" << std::endl;
+    g_renderer.reset();
     shutdownAsyncLogging();
 
     return 0;

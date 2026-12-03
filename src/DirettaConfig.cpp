@@ -326,7 +326,7 @@ ParseResult parseConfig(const std::map<std::string, std::string>& overrides,
         "TRANSFER_MODE", "TRANSFER_FRAGMENTS", "PCM_OUTPUT_MODE",
         "TARGET_PROFILE_LIMIT", "TARGET_PROFILE_LIMIT_TIME", "MS_MODE_REQUEST",
         "CPU_AUDIO", "CPU_OTHER", "CPU_OTHER_RANGE",
-        "RENDERER_NAME", "FLEX_CYCLE",
+        "RENDERER_NAME", "FLEX_CYCLE", "NIC_MODE", "DPDK_PCI", "DPDK_MAC",
     };
     for (const auto& [key, value] : overrides) {
         (void)value;
@@ -405,6 +405,34 @@ ParseResult parseConfig(const std::map<std::string, std::string>& overrides,
         addError(result, "MS_MODE_REQUEST has an unknown value: " + msModeIt->second);
     }
 
+    const auto nicMode = overrides.find("NIC_MODE");
+    if (nicMode != overrides.end()) {
+        if (nicMode->second == "dpdk") result.config.nicMode = NicMode::Dpdk;
+        else if (nicMode->second != "kernel") addError(result, "NIC_MODE must be kernel or dpdk");
+    }
+    const auto pci = overrides.find("DPDK_PCI");
+    const auto mac = overrides.find("DPDK_MAC");
+    if (pci != overrides.end()) result.config.dpdkPci = pci->second;
+    if (mac != overrides.end()) result.config.dpdkMac = mac->second;
+    if (result.config.nicMode == NicMode::Dpdk) {
+        const auto validHex = [](const std::string& value, const std::string& pattern) {
+            if (value.size() != pattern.size()) return false;
+            for (std::size_t i = 0; i < value.size(); ++i) {
+                if (pattern[i] == 'x') {
+                    const char c = value[i];
+                    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                          (c >= 'A' && c <= 'F'))) return false;
+                } else if (value[i] != pattern[i]) return false;
+            }
+            return true;
+        };
+        if (!validHex(result.config.dpdkPci, "xxxx:xx:xx.x") ||
+            result.config.dpdkPci[8] > '1' || result.config.dpdkPci.back() > '7')
+            addError(result, "DPDK_PCI must be a PCI address");
+        if (!validHex(result.config.dpdkMac, "xx:xx:xx:xx:xx:xx"))
+            addError(result, "DPDK_MAC must be a MAC address");
+    }
+
     parseCpu(overrides, "CPU_AUDIO", result.config.cpuAudio, cpuCount, result);
     parseCpu(overrides, "CPU_OTHER", result.config.cpuOther, cpuCount, result);
     parseBoundedSigned(overrides, "CPU_OTHER_RANGE", 0,
@@ -457,6 +485,9 @@ CommandLineResult parseCommandLine(int argc, char* argv[], std::size_t onlineCpu
         {"--pcm-output-mode", "PCM_OUTPUT_MODE"},
         {"--target-profile-limit", "TARGET_PROFILE_LIMIT"},
         {"--ms-mode", "MS_MODE_REQUEST"},
+        {"--nic-mode", "NIC_MODE"},
+        {"--dpdk-pci", "DPDK_PCI"},
+        {"--dpdk-mac", "DPDK_MAC"},
         {"--renderer-name", "RENDERER_NAME"},
         {"--cpu-audio", "CPU_AUDIO"},
         {"--cpu-other", "CPU_OTHER"},

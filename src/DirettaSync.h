@@ -397,7 +397,7 @@ public:
         readback.msModeAvailable = m_msModeAvailable.load(std::memory_order_acquire);
         return readback;
     }
-    DirettaStatusSnapshot getStatusSnapshot() const { return m_statusStore.snapshot(); }
+    DirettaStatusSnapshot getStatusSnapshot() const;
     DiagnosticCounters diagnosticCounters() const;
 
 #ifdef DIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS

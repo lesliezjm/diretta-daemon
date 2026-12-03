@@ -373,6 +373,14 @@ std::string buildConfigStatusJson(const DirettaStatusSnapshot& snapshot) {
     writer.unsignedValue(snapshot.runtime.frameNoneBaseMinBytes);
     writer.key("transferMode");
     writer.stringValue(snapshot.runtime.transferMode);
+    writer.key("nicModeEffective");
+    writer.stringValue(snapshot.runtime.nicModeEffective);
+    writer.key("dpdkSent");
+    writer.unsignedValue(snapshot.runtime.dpdkSent);
+    writer.key("dpdkReceived");
+    writer.unsignedValue(snapshot.runtime.dpdkReceived);
+    writer.key("dpdkDropped");
+    writer.unsignedValue(snapshot.runtime.dpdkDropped);
     writer.key("msModeEffective");
     writer.stringValue(snapshot.runtime.msModeEffective);
     writer.key("latencyUs");

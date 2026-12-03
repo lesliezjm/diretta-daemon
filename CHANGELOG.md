@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Changed
+- Add the experimental DPDK port and IPv6 transport components, with fake-port tests for UDP and neighbor discovery.
+- Parse dedicated NIC mode and validate the supplied PCI and MAC identity for the DPDK integration under development.
 - Added Diretta Host SDK 160.1 support. The 160 connection path starts playback after `connect()` and uses the bounded online check. Target and Sink settings commands report unavailable on SDK 160, whose headers no longer expose the device settings API.
 - Added optional background decoding and bounded decoded-audio memory playback with separate current and next track buffers.
 - Sender thread creation, scheduling, terminal-state handling, and joining now remain with the official Diretta SDK. Connection setup preserves the configured SDK audio CPU instead of overwriting it with CPU 0; CRITICAL mode uses the SDK's FIFO 99 policy.

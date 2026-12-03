@@ -42,6 +42,8 @@ struct DirettaRuntimeStatus {
     std::uint32_t frameNoneBaseMinBytes = 0;
     std::string transferMode;
     std::string msModeEffective;
+    std::string nicModeEffective = "kernel";
+    std::uint64_t dpdkSent = 0, dpdkReceived = 0, dpdkDropped = 0;
     std::uint64_t latencyUs = 0;
 };
 

@@ -443,6 +443,17 @@ ifneq (,$(wildcard $(SDK_LIB_ACQUA)))
     LIBS += -lACQUA_$(FULL_VARIANT)$(NOLOG_SUFFIX)
 endif
 
+DPDK ?= 0
+DPDK_PKG_CONFIG ?= pkg-config
+ifeq ($(DPDK),1)
+    ifeq ($(shell $(DPDK_PKG_CONFIG) --exists libdpdk && echo yes),)
+        $(error DPDK=1 requires libdpdk in pkg-config)
+    endif
+    CXXFLAGS += -DDIRETTA_WITH_DPDK
+    INCLUDES += $(shell $(DPDK_PKG_CONFIG) --cflags libdpdk)
+    LIBS += $(shell $(DPDK_PKG_CONFIG) --libs libdpdk)
+endif
+
 # ============================================
 # Source Files - SIMPLIFIED ARCHITECTURE
 # ============================================
@@ -454,6 +465,10 @@ BINDIR = bin
 # Simplified architecture source files:
 # - DirettaSync.cpp replaces DirettaSyncAdapter.cpp + DirettaOutput.cpp
 SOURCES = \
+    $(SRCDIR)/DpdkIpv6Lite.cpp \
+    $(SRCDIR)/DpdkEthernetSocket.cpp \
+    $(SRCDIR)/DpdkPortDpdk.cpp \
+    $(SRCDIR)/DpdkNic.cpp \
     $(SRCDIR)/DirettaConfig.cpp \
     $(SRCDIR)/DirettaDeviceSettings.cpp \
     $(SRCDIR)/DirettaStatus.cpp \
@@ -587,6 +602,15 @@ CONFIG_TEST_CXXFLAGS = -std=c++17 -Wall -Wextra -O2 -pthread \
 	-DDIRETTA_SDK_PACKAGE_VERSION=\"g1-test-sdk-149-8\" \
 	-DDIRETTA_SDK_RELEASE_NO=9149
 
+bin/test_dpdk_ipv6: tests/test_dpdk_ipv6.cpp src/DpdkIpv6Lite.cpp src/DpdkIpv6Lite.h Makefile | $(BINDIR)
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_dpdk_ipv6.cpp src/DpdkIpv6Lite.cpp -o $@
+
+bin/test_dpdk_socket: tests/test_dpdk_socket.cpp src/DpdkEthernetSocket.cpp src/DpdkIpv6Lite.cpp src/DpdkEthernetSocket.h src/DpdkIpv6Lite.h src/DpdkPort.h Makefile | $(BINDIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(filter %.cpp,$^) -o $@ $(LDFLAGS) $(LIBS)
+
+bin/test_dpdk_nic: tests/test_dpdk_nic.cpp src/DpdkNic.cpp src/DpdkEthernetSocket.cpp src/DpdkIpv6Lite.cpp src/DpdkPortDpdk.cpp src/DpdkNic.h src/DpdkEthernetSocket.h src/DpdkIpv6Lite.h src/DpdkPort.h Makefile | $(BINDIR)
+	$(CXX) $(filter-out -DDIRETTA_WITH_DPDK,$(CXXFLAGS)) $(INCLUDES) $(filter %.cpp,$^) -o $@ $(LDFLAGS) $(LIBS)
+
 bin/test_diretta_config: tests/test_diretta_config.cpp src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
 	@echo "Building host-only DirettaConfig tests..."
 	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_diretta_config.cpp src/DirettaConfig.cpp -o $@
@@ -627,14 +651,16 @@ bin/test_ipc_diagnostics: tests/test_ipc_diagnostics.cpp src/IPCServer.cpp src/I
 	@echo "Building host-only diagnostic counters IPC tests..."
 	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_ipc_diagnostics.cpp src/IPCServer.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp -o $@
 
-bin/test_diretta_sync_diagnostics: tests/test_diretta_sync_diagnostics.cpp src/DirettaSync.cpp src/DirettaSync.h src/DirettaDiagnostics.cpp src/DirettaDiagnostics.h src/DirettaDeviceSettings.cpp src/DirettaDeviceSettings.h src/DirettaStatus.cpp src/DirettaStatus.h src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
+DPDK_TEST_SOURCES = src/DpdkNic.cpp src/DpdkPortDpdk.cpp src/DpdkEthernetSocket.cpp src/DpdkIpv6Lite.cpp
+
+bin/test_diretta_sync_diagnostics: tests/test_diretta_sync_diagnostics.cpp src/DirettaSync.cpp $(DPDK_TEST_SOURCES) src/DirettaSync.h src/DirettaDiagnostics.cpp src/DirettaDiagnostics.h src/DirettaDeviceSettings.cpp src/DirettaDeviceSettings.h src/DirettaStatus.cpp src/DirettaStatus.h src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
 	@echo "Building SDK DirettaSync diagnostics tests..."
-	$(CXX) $(CXXFLAGS) $(INCLUDES) -DDIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS tests/test_diretta_sync_diagnostics.cpp src/DirettaSync.cpp src/DirettaDiagnostics.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp $(LDFLAGS) $(LIBS) -o $@
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -DDIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS tests/test_diretta_sync_diagnostics.cpp src/DirettaSync.cpp $(DPDK_TEST_SOURCES) src/DirettaDiagnostics.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp $(LDFLAGS) $(LIBS) -o $@
 
-bin/test_diretta_sync_lifecycle: tests/test_diretta_sync_lifecycle.cpp src/DirettaSync.cpp src/DirettaSync.h src/DirettaDiagnostics.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp Makefile | $(BINDIR)
-	$(CXX) $(CXXFLAGS) $(INCLUDES) -DDIRETTA_SYNC_LIFECYCLE_TEST_SEAMS tests/test_diretta_sync_lifecycle.cpp src/DirettaSync.cpp src/DirettaDiagnostics.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp $(LDFLAGS) $(LIBS) -o $@
+bin/test_diretta_sync_lifecycle: tests/test_diretta_sync_lifecycle.cpp src/DirettaSync.cpp $(DPDK_TEST_SOURCES) src/DirettaSync.h src/DirettaDiagnostics.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp Makefile | $(BINDIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -DDIRETTA_SYNC_LIFECYCLE_TEST_SEAMS tests/test_diretta_sync_lifecycle.cpp src/DirettaSync.cpp $(DPDK_TEST_SOURCES) src/DirettaDiagnostics.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp $(LDFLAGS) $(LIBS) -o $@
 
-bin/test_diretta_renderer_diagnostics: tests/test_diretta_renderer_diagnostics.cpp src/DirettaRenderer.cpp src/DirettaRenderer.h src/AudioEngine.cpp src/AudioEngine.h src/DecodedTrackBuffer.cpp src/DecodedTrackBuffer.h src/BufferedAudioTrack.cpp src/BufferedAudioTrack.h src/DirettaSync.cpp src/DirettaSync.h src/DirettaDiagnostics.cpp src/DirettaDiagnostics.h src/DirettaDiagnosticSession.cpp src/DirettaDiagnosticSession.h src/IPCServer.cpp src/IPCServer.h src/DirettaDeviceSettings.cpp src/DirettaDeviceSettings.h src/DirettaStatus.cpp src/DirettaStatus.h src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
+bin/test_diretta_renderer_diagnostics: tests/test_diretta_renderer_diagnostics.cpp src/DirettaRenderer.cpp src/DirettaRenderer.h src/AudioEngine.cpp src/AudioEngine.h src/DecodedTrackBuffer.cpp src/DecodedTrackBuffer.h src/BufferedAudioTrack.cpp src/BufferedAudioTrack.h src/DirettaSync.cpp $(DPDK_TEST_SOURCES) src/DirettaSync.h src/DirettaDiagnostics.cpp src/DirettaDiagnostics.h src/DirettaDiagnosticSession.cpp src/DirettaDiagnosticSession.h src/IPCServer.cpp src/IPCServer.h src/DirettaDeviceSettings.cpp src/DirettaDeviceSettings.h src/DirettaStatus.cpp src/DirettaStatus.h src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
 	@echo "Building SDK DirettaRenderer diagnostics tests..."
 	$(CXX) $(CXXFLAGS) $(INCLUDES) -DDIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS $(filter %.cpp,$^) $(LDFLAGS) $(LIBS) -o $@
 
@@ -661,6 +687,9 @@ $(BINDIR)/test_decoded_track_buffer: tests/test_decoded_track_buffer.cpp src/Dec
 	$(CXX) $(CONFIG_TEST_CXXFLAGS) $(FFMPEG_INCLUDES) -Isrc tests/test_decoded_track_buffer.cpp src/DecodedTrackBuffer.cpp -o $@
 
 FOCUSED_TEST_TARGETS = \
+	$(BINDIR)/test_dpdk_ipv6 \
+	$(BINDIR)/test_dpdk_socket \
+	$(BINDIR)/test_dpdk_nic \
 	$(BINDIR)/test_audio_decoder_output \
 	$(BINDIR)/test_decoded_track_buffer \
 	$(BINDIR)/test_diretta_config \
