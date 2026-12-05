@@ -424,14 +424,14 @@ $(info )
 
 INCLUDES = \
     $(FFMPEG_INCLUDES) \
-    -I/usr/local/include \
+    $(if $(CROSS_COMPILE),,-I/usr/local/include) \
     -I. \
     -Isrc \
     -I$(SDK_PATH)/Host
 
 LDFLAGS += \
     $(FFMPEG_LDFLAGS) \
-    -L/usr/local/lib \
+    $(if $(CROSS_COMPILE),,-L/usr/local/lib) \
     -L$(SDK_PATH)/lib
 
 LIBS = \
