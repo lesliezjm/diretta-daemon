@@ -10,8 +10,8 @@
 # Compiler Settings
 # ============================================
 
-CXX = g++
-CC = gcc
+CXX = $(CROSS_COMPILE)g++
+CC = $(CROSS_COMPILE)gcc
 CXXFLAGS = -std=c++17 -Wall -Wextra -O3 -pthread
 CFLAGS = -O3 -Wall
 LDFLAGS = -O3 -pthread
@@ -119,11 +119,15 @@ ifeq ($(DIRETTA_ARCH),x64)
         $(info Compiler: x86-64-v2 (baseline, no AVX2) optimization enabled)
     endif
 
-# ARM64: Use native tuning for best results
+# ARM64: use the target CPU when cross-building (buildroot passes
+# DIRETTA_TARGET_CPU=cortex-a72); -mcpu=native is wrong there — it means the
+# *build host* and this aarch64 gcc rejects it. Fall back to native only for an
+# on-device build with no target specified.
 else ifeq ($(DIRETTA_ARCH),aarch64)
-    CXXFLAGS += -mcpu=native
-    CFLAGS += -mcpu=native
-    $(info Compiler: ARM64 native CPU optimization enabled)
+    DIRETTA_ARM_CPU = $(if $(DIRETTA_TARGET_CPU),$(DIRETTA_TARGET_CPU),native)
+    CXXFLAGS += -mcpu=$(DIRETTA_ARM_CPU)
+    CFLAGS += -mcpu=$(DIRETTA_ARM_CPU)
+    $(info Compiler: ARM64 -mcpu=$(DIRETTA_ARM_CPU) optimization enabled)
 endif
 
 ifdef NOLOG
