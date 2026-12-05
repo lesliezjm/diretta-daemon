@@ -47,11 +47,19 @@ A native Linux daemon that streams high-resolution audio (DSD up to DSD1024, PCM
 ### Build
 
 ```bash
-# Extract SDK (if you have the tarball)
-tar --use-compress-program=unzstd -xf DirettaHostSDK_148_13.tar.zst
+# Extract the required SDK (if you have the official tarball)
+tar --use-compress-program=unzstd -xf DirettaHostSDK_160_1.tar.zst
 
-# Build
-make clean && make
+# Build the pinned SDK 160.1 baseline
+make ARCH_NAME=x64-linux-15v3 \
+  DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_160 clean
+make ARCH_NAME=x64-linux-15v3 \
+  DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_160
+
+# Inspect and verify build provenance
+make build-info
+make ARCH_NAME=x64-linux-15v3 \
+  DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_160 NOLOG=1 verify-build-info
 ```
 
 ### Run
@@ -96,6 +104,11 @@ make ARCH_NAME=aarch64-linux-15   # Raspberry Pi 4
 make ARCH_NAME=aarch64-linux-15k16 # Raspberry Pi 5 (16KB pages)
 make NOLOG=1                     # Production build (no SDK logging)
 ```
+
+The official Diretta Host SDK is a proprietary external dependency and is not
+included in this repository. Normal builds require the `DirettaHostSDK_160`
+package and `ReleaseNo=160`; use the generated `bin/DirettaRenderer.build-info`
+to verify the exact SDK archive and binary hashes.
 
 ## Documentation
 

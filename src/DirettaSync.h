@@ -10,6 +10,10 @@
 #define DIRETTA_SYNC_H
 
 #include "DirettaRingBuffer.h"
+#include "DirettaConfig.h"
+#include "DirettaDeviceSettings.h"
+#include "DirettaStatus.h"
+#include "DirettaDiagnostics.h"
 
 #include <Sync.hpp>
 #include <Find.hpp>
@@ -31,6 +35,9 @@
 #include <sstream>
 #include <vector>
 #include <condition_variable>
+#ifdef DIRETTA_SYNC_LIFECYCLE_TEST_SEAMS
+#include <functional>
+#endif
 
 //=============================================================================
 // Lock-free Log Ring Buffer (for non-blocking logging in hot paths)
@@ -306,35 +313,6 @@ private:
 };
 
 //=============================================================================
-// Transfer Mode
-//=============================================================================
-
-enum class DirettaTransferMode { FIX_AUTO, VAR_AUTO, VAR_MAX, RANDOM, AUTO };
-enum class PcmOutputMode { AUTO, FORCE_16, FORCE_24, FORCE_32, PREFER_32 };
-
-//=============================================================================
-// Configuration
-//=============================================================================
-
-struct DirettaConfig {
-    unsigned int cycleTime = 10000;
-    bool cycleTimeAuto = true;
-    DirettaTransferMode transferMode = DirettaTransferMode::AUTO;
-    int threadMode = 1;
-    unsigned int mtu = 0;  // 0 = auto-detect
-    unsigned int mtuFallback = 1500;
-    unsigned int infoCycle = 100000;  // Info packet cycle in µs (SDK default: 100ms)
-    unsigned int cycleMinTime = 0;   // 0 = unused (only for random transfer mode)
-    unsigned int targetProfileLimitTime = 0;  // 0=SelfProfile (stable), >0=TargetProfile (experimental, LimitCycleTime µs)
-    PcmOutputMode pcmOutputMode = PcmOutputMode::AUTO;
-    unsigned int dacStabilizationMs = DirettaBuffer::DAC_STABILIZATION_MS;
-    unsigned int onlineWaitMs = DirettaBuffer::ONLINE_WAIT_MS;
-    unsigned int formatSwitchDelayMs = DirettaBuffer::FORMAT_SWITCH_DELAY_MS;
-    int cpuAudio = -1;   // CPU core for SDK sending thread (-1 = no pinning)
-    int cpuOther = -1;   // CPU core for SDK other thread (-1 = no pinning)
-};
-
-//=============================================================================
 // DirettaSync - Main Class
 //=============================================================================
 
@@ -360,7 +338,7 @@ public:
     /**
      * @brief Shutdown (like MPD's Disable())
      */
-    void disable();
+    bool disable();
 
     bool isEnabled() const { return m_enabled; }
 
@@ -374,9 +352,9 @@ public:
     bool open(const AudioFormat& format);
 
     /**
-     * @brief Close connection (keeps SDK ready for quick resume)
+     * @brief Disconnect and close through the SDK-owned sender lifecycle.
      */
-    void close();
+    bool close();
 
     /**
      * @brief Release target completely (closes SDK connection)
@@ -385,7 +363,7 @@ public:
      * the target so it can accept connections from other sources.
      * The next open() will automatically reopen the SDK.
      */
-    void release();
+    bool release();
 
     /**
      * @brief Drop an SDK session after the target disappears.
@@ -405,6 +383,37 @@ public:
     bool isOpen() const { return m_open; }
     bool isOnline() { return is_online(); }
     int getSinkBitDepth() const { return m_sinkBitDepth.load(std::memory_order_acquire); }
+    TransferMode getEffectiveTransferMode() const {
+        return static_cast<TransferMode>(
+            m_effectiveTransferMode.load(std::memory_order_acquire));
+    }
+    SyncReadback getSyncReadback() const {
+        SyncReadback readback;
+        readback.currentThreadMode = m_effectiveThreadMode.load(std::memory_order_acquire);
+        readback.cpuMain = m_effectiveCpuMain.load(std::memory_order_acquire);
+        readback.cpuOther = m_effectiveCpuOther.load(std::memory_order_acquire);
+        readback.cpuOtherRange = m_effectiveCpuOtherRange.load(std::memory_order_acquire);
+        readback.msModeEffective = m_effectiveMsMode.load(std::memory_order_acquire);
+        readback.msModeAvailable = m_msModeAvailable.load(std::memory_order_acquire);
+        return readback;
+    }
+    DirettaStatusSnapshot getStatusSnapshot() const;
+    DiagnosticCounters diagnosticCounters() const;
+
+#ifdef DIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS
+    void diagnosticsTestSetEnabled(bool enabled) noexcept;
+    void diagnosticsTestSetOpen(bool open) noexcept { m_open.store(open); }
+    void diagnosticsTestSetOnline(bool online, uint64_t latencyUs) noexcept;
+    void diagnosticsTestConfigurePcm(std::size_t ringSize, int bytesPerBuffer);
+    void diagnosticsTestFillBuffer(std::size_t bytes);
+    void diagnosticsTestSetPrefillComplete(bool complete) noexcept;
+    void diagnosticsTestRecordSdkError() noexcept;
+#endif
+
+    DeviceSettingsReadResult readDeviceSettings(DeviceSettingScope scope, bool defaults);
+    DeviceSettingsApplyResult applyDeviceSettings(
+        DeviceSettingScope scope, const std::string& baselineHash,
+        const std::vector<DeviceSettingChange>& changes);
 
     //=========================================================================
     // Playback Control
@@ -534,22 +543,39 @@ protected:
     bool getNewStream(diretta_stream& stream) override;
     bool getNewStreamCmp() override { return true; }
     bool startSyncWorker() override;
-    void statusUpdate() override {}
+    void statusUpdate() override;
 
 private:
     //=========================================================================
     // Internal Methods
     //=========================================================================
 
+#ifdef DIRETTA_SYNC_LIFECYCLE_TEST_SEAMS
+    friend struct DirettaSyncLifecycleTestAccess;
+    std::function<void()> m_testStopSdk;
+    std::function<void(bool)> m_testDisconnectSdk;
+    std::function<void()> m_testCloseSdk;
+    std::function<bool()> m_testStartSdkWorker;
+    std::function<bool(int)> m_testConnectSdk;
+    std::function<bool()> m_testOpenSdk;
+#endif
+    void stopSdkForClose();
+    void disconnectSdkForClose(bool wait = true);
+    void closeSdkForClose();
+    bool startSdkWorker();
+    bool connectSdk();
+
     bool discoverTarget(std::atomic<bool>* stopSignal = nullptr);
     bool rediscoverSelectedTarget();
     bool measureMTU();
     bool openSyncConnection();
     bool openSDK();  // Helper: calls DIRETTA::Sync::open() with config params
+    void captureSdkReadback(bool online);
+    void markSdkReadbackOffline();
+    void refreshStatusSnapshot(bool online, const char* reason);
+    void markStatusError(const char* key, const std::string& reason);
     bool reopenForFormatChange();
     void fullReset();
-    void shutdownWorker();
-    bool joinWorkerWithTimeout(int timeoutMs = 1000);  // Timed worker thread join
 
     void configureSinkPCM(int rate, int channels, int inputBits, int& acceptedBits);
     void configureSinkDSD(uint32_t dsdBitRate, int channels, const AudioFormat& format);
@@ -559,12 +585,13 @@ private:
     void beginReconfigure();
     void endReconfigure();
 
-    void applyTransferMode(DirettaTransferMode mode, ACQUA::Clock cycleTime);
+    bool applyTransferMode(TransferMode mode, ACQUA::Clock cycleTime);
     unsigned int calculateCycleTime(uint32_t sampleRate, int channels, int bitsPerSample);
     void requestShutdownSilence(int buffers);
     bool waitForOnline(unsigned int timeoutMs);
     void resetFailedConnection(const char* reason);
     void logSinkCapabilities();
+    bool isOnlineForDiagnostics() const;
 
     class ReconfigureGuard {
     public:
@@ -582,12 +609,15 @@ private:
     //=========================================================================
 
     DirettaConfig m_config;
+    DirettaStatusStore m_statusStore;
+    DirettaDiagnostics m_diagnostics;
     std::unique_ptr<DirettaCycleCalculator> m_calculator;
 
     // Target
     ACQUA::IPAddress m_targetAddress;
     std::string m_targetName;
     std::string m_targetOutput;
+    std::uint64_t m_targetProductId = 0;
     int m_targetIndex = -1;
     uint32_t m_mtuOverride = 0;
     uint32_t m_effectiveMTU = 1500;
@@ -595,9 +625,16 @@ private:
     // Connection state
     std::atomic<bool> m_enabled{false};      // Target discovered, ready to use
     std::atomic<bool> m_sdkOpen{false};      // SDK-level connection open
+    bool m_joinSdkSenderOnly = false;
     std::atomic<bool> m_open{false};         // Connected to target for playback
     std::atomic<bool> m_playing{false};
     std::atomic<bool> m_paused{false};
+    std::atomic<int> m_effectiveThreadMode{0};
+    std::atomic<int> m_effectiveCpuMain{-1};
+    std::atomic<int> m_effectiveCpuOther{-1};
+    std::atomic<int> m_effectiveCpuOtherRange{0};
+    std::atomic<int> m_effectiveMsMode{0};
+    std::atomic<bool> m_msModeAvailable{false};
 
     // Format tracking
     AudioFormat m_currentFormat;
@@ -605,21 +642,18 @@ private:
     bool m_hasPreviousFormat = false;
 
     // Worker thread
-    std::atomic<bool> m_running{false};
     std::atomic<bool> m_stopRequested{false};
     std::atomic<bool> m_draining{false};
     std::atomic<bool> m_workerActive{false};
 
-    // SDK 148 API: Application-managed buffer for getNewStream()
-    // SDK 148 changed getNewStream(Stream&) to getNewStream(diretta_stream&)
+    // SDK 149 API (application-managed buffer; introduced in SDK 148):
+    // getNewStream(Stream&) became getNewStream(diretta_stream&)
     // The application is now responsible for memory management:
     // - Allocate own buffer and assign to diretta_stream.Data.P
     // - Set diretta_stream.Size to buffer size
     // (Confirmed by Yu Harada: "If a segment fault occurs, there is a problem with how memory is managed")
     std::vector<uint8_t> m_streamData;
 
-    std::thread m_workerThread;
-    std::mutex m_workerMutex;
     std::mutex m_configMutex;
     std::recursive_mutex m_lifecycleMutex;       // Protects open/close/stop/release transitions
     std::atomic<bool> m_openAbortRequested{false}; // Signal open() to abort early
@@ -648,6 +682,7 @@ private:
     std::atomic<int> m_inputBytesPerSample{2};
     std::atomic<int> m_inputBitDepth{16};
     std::atomic<int> m_sinkBitDepth{16};
+    std::atomic<int> m_effectiveTransferMode{static_cast<int>(TransferMode::AUTO)};
     std::atomic<int> m_bytesPerBuffer{176};
     std::atomic<int> m_bytesPerFrame{0};
     std::atomic<uint32_t> m_framesPerBufferRemainder{0};
@@ -668,6 +703,13 @@ private:
     // Format generation counter - incremented on ANY format change
     // Allows sendAudio to skip reloading atomics when format hasn't changed
     std::atomic<uint32_t> m_formatGeneration{0};
+
+#ifdef DIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS
+    // Test-only runtime override. These members and their accessors are not
+    // present in production builds.
+    std::atomic<int> m_diagnosticsTestOnline{-1};
+    std::atomic<uint64_t> m_diagnosticsTestLatencyUs{0};
+#endif
 
     // Cached format values for sendAudio fast path (updated when generation changes)
     // Protected by generation counter check - no race with configureRingXXX
@@ -708,7 +750,7 @@ private:
     // Statistics
     std::atomic<int> m_streamCount{0};
     std::atomic<int> m_pushCount{0};
-    std::atomic<uint32_t> m_underrunCount{0};
+    std::atomic<uint32_t> m_sessionUnderrunCount{0};
     std::atomic<bool> m_rebuffering{false};              // Rebuffering after sustained underrun
 };
 

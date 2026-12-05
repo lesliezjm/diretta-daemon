@@ -17,38 +17,19 @@
 #include <chrono>
 #include <iostream>
 
+#include "DirettaConfig.h"
+
 // Forward declarations
 class AudioEngine;
 class DirettaSync;
+class DirettaDiagnosticSession;
 struct AudioFormat;
-struct DirettaConfig;
 
 #include "IPCServer.h"
 
 class DirettaRenderer {
 public:
-    struct Config {
-        std::string socketPath = "/tmp/diretta-renderer.sock";
-        bool gaplessEnabled = true;
-        int targetIndex = -1;  // -1 = interactive, >= 0 = specific
-        std::string networkInterface;  // Empty = auto-detect
-
-        // Advanced Diretta SDK settings (-1 = use default)
-        int threadMode = -1;       // SDK THRED_MODE bitmask (default: 1 = CRITICAL)
-        int cycleTime = -1;        // Cycle time in µs (default: 2620, auto-calculated)
-        int infoCycle = -1;        // Info packet cycle in µs (default: 100000 = 100ms)
-        int cycleMinTime = -1;     // Min cycle time in µs (default: unused, random mode only)
-        std::string transferMode;  // Transfer mode: auto|varmax|varauto|fixauto|random
-        std::string pcmOutputMode = "auto";  // PCM diagnostic mode: auto|force16|force24|force32|prefer32
-        int mtu = -1;             // MTU override in bytes (default: auto-detect)
-        int targetProfileLimitTime = -1;  // 0=SelfProfile (stable, default), >0=TargetProfile limit in µs (experimental)
-
-        // CPU affinity (-1 = no pinning, default)
-        int cpuAudio = -1;        // Core for DirettaSync worker thread
-        int cpuOther = -1;        // Core for decode/IPC/position/logging threads
-
-        Config();
-    };
+    using Config = RendererApplicationConfig;
 
     DirettaRenderer(const Config& config);
     ~DirettaRenderer();
@@ -61,10 +42,17 @@ public:
     /** @brief Dump runtime statistics (called by SIGUSR1 handler) */
     void dumpStats() const;
 
+#ifdef DIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS
+    void diagnosticsTestRecordSdkError();
+    void diagnosticsTestDisableSync();
+    IPCServer::StatusSnapshot diagnosticsTestBufferedTargetDisconnect(const std::string& path);
+#endif
+
 private:
     // Thread functions
     void audioThreadFunc();
     void positionThreadFunc();
+    bool cleanupDisconnectedBufferedTarget();
 
     // Helper to wait for audio callback completion
     void waitForCallbackComplete();
@@ -81,6 +69,9 @@ private:
     bool queueNextLocked(const std::string& path, const std::string& metadata);
     bool clearNextLocked();
     bool playCurrentLocked();
+    std::optional<IPCServer::BufferedCommandResult> bufferedCommand(
+        const std::string& command, const std::string& path, const std::string& metadata,
+        const std::optional<MemoryPlaybackOptions>& options);
     bool waitForOutputReadyLocked();
     void cleanupFailedPlaybackLocked();
     bool replaceAndPlayLocked(const std::string& path, const std::string& metadata);
@@ -88,12 +79,12 @@ private:
 
     // Configuration
     Config m_config;
-    std::unique_ptr<struct DirettaConfig> m_syncConfig;
 
     // Components
     std::unique_ptr<IPCServer> m_ipc;
     std::unique_ptr<AudioEngine> m_audioEngine;
     std::unique_ptr<DirettaSync> m_direttaSync;
+    std::unique_ptr<DirettaDiagnosticSession> m_diagnosticSession;
 
     // Threads
     std::thread m_audioThread;
@@ -107,6 +98,7 @@ private:
     std::string m_currentURI;
     std::string m_currentMetadata;
     std::string m_lastS24HintKey;
+    MemoryPlaybackOptions m_memorySelection;
 
     // Callback synchronization (lock-free for hot path)
     std::atomic<bool> m_callbackRunning{false};
@@ -118,4 +110,8 @@ private:
     // Auto-release: free Diretta target after idle timeout for coexistence
     std::atomic<bool> m_idleTimerActive{false};
     std::atomic<bool> m_direttaReleased{false};
+    // A target failure can coincide with a control command holding m_mutex.
+    // Keep retrying cleanup after the one-shot audio callback returns so a
+    // stale SDK session can never survive until daemon restart.
+    std::atomic<bool> m_disconnectCleanupPending{false};
 };

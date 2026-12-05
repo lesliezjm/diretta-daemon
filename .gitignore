@@ -21,3 +21,6 @@ Thumbs.db
 
 # Claude Code local data (not needed in remote)
 .claude/
+
+# Local git worktrees (e.g. parallel AI work) — must not dirty the build
+.worktrees/

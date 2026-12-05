@@ -19,6 +19,31 @@
 #include <sstream>
 #include <cstdio>
 #include <algorithm>
+#include <cmath>
+
+namespace {
+std::string quotedJson(const std::string& value) {
+    std::string result = "\"";
+    for (const unsigned char character : value) {
+        if (character == '"' || character == '\\') result += '\\';
+        if (character < 0x20) {
+            char escaped[7];
+            std::snprintf(escaped, sizeof(escaped), "\\u%04x", character);
+            result += escaped;
+        } else {
+            result += static_cast<char>(character);
+        }
+    }
+    return result + '"';
+}
+
+std::string bufferedIdentity(const IPCServer::StatusSnapshot& status) {
+    std::string fields = ",\"generation\":" + std::to_string(status.generation);
+    if (!status.error.empty()) fields += ",\"error\":" + quotedJson(status.error);
+    if (!status.endReason.empty()) fields += ",\"endReason\":" + quotedJson(status.endReason);
+    return fields;
+}
+}
 
 //=============================================================================
 // Constants
@@ -37,9 +62,16 @@ static constexpr char CMD_PAUSE[] = "pause";
 static constexpr char CMD_STOP[] = "stop";
 static constexpr char CMD_SEEK[] = "seek";
 static constexpr char CMD_STATUS[] = "status";
+static constexpr char CMD_DIAGNOSTIC_COUNTERS[] = "diagnostic_counters";
+static constexpr char CMD_DIAGNOSTIC_START[] = "diagnostic_start";
+static constexpr char CMD_DIAGNOSTIC_STOP[] = "diagnostic_stop";
+static constexpr char CMD_CONFIG_SCHEMA[] = "config_schema";
+static constexpr char CMD_CONFIG_STATUS[] = "config_status";
 static constexpr char CMD_SHUTDOWN[] = "shutdown";
 static constexpr char CMD_DISCOVER_TARGETS[] = "discover_targets";
 static constexpr char CMD_SELECT_TARGET[] = "select_target";
+static constexpr char CMD_DEVICE_SETTINGS[] = "device_settings";
+static constexpr char CMD_APPLY_DEVICE_SETTINGS[] = "apply_device_settings";
 
 //=============================================================================
 // Helpers
@@ -320,6 +352,25 @@ void IPCServer::processLine(int fd, const std::string& line) {
         return;
     }
 
+    // Diagnostic counters are read-only and available to every connection.
+    if (cmd == CMD_DIAGNOSTIC_COUNTERS) {
+        sendDiagnosticCounters(fd);
+        return;
+    }
+
+    // Configuration schema/status are read-only and available to every
+    // connection.  They are rendered from the cached snapshot; neither path
+    // invokes the SDK from this IPC thread.
+    if (cmd == CMD_CONFIG_SCHEMA) {
+        sendConfigSchema(fd);
+        return;
+    }
+
+    if (cmd == CMD_CONFIG_STATUS) {
+        sendConfigStatus(fd);
+        return;
+    }
+
     // Discover targets: available to all connections
     if (cmd == CMD_DISCOVER_TARGETS) {
         if (m_callbacks.onDiscoverTargets) {
@@ -328,6 +379,25 @@ void IPCServer::processLine(int fd, const std::string& line) {
         } else {
             sendJson(fd, buildError("discover_targets not available"));
         }
+        return;
+    }
+
+    // Device settings reads are explicitly read-only and available to every
+    // connection.  The callback owns target selection and SDK access.
+    if (cmd == CMD_DEVICE_SETTINGS) {
+        if (!m_callbacks.onReadDeviceSettings) {
+            sendJson(fd, buildErrorWithCode("device_settings_unavailable",
+                                           "device settings read is not available"));
+            return;
+        }
+        DeviceSettingsReadRequest request;
+        std::string parseError;
+        if (!parseDeviceSettingsReadRequest(line, request, parseError)) {
+            sendJson(fd, buildErrorWithCode("invalid_request", parseError));
+            return;
+        }
+        sendJson(fd, buildDeviceSettingsReadJson(
+                           m_callbacks.onReadDeviceSettings(request.scope, request.defaults)));
         return;
     }
 
@@ -371,6 +441,29 @@ void IPCServer::processLine(int fd, const std::string& line) {
     }
 
     // Dispatch control commands
+    if (m_maintenanceProvider && m_maintenanceProvider() &&
+        cmd != CMD_DIAGNOSTIC_STOP && cmd != CMD_SHUTDOWN) {
+        sendJson(fd, buildErrorWithCode("maintenance_active",
+                                       "diagnostic maintenance is active"));
+        return;
+    }
+
+    if (m_callbacks.onBufferedCommand && (cmd == CMD_PLAY || cmd == CMD_SET_URI || cmd == CMD_PLAY_NOW || cmd == CMD_QUEUE_NEXT)) {
+        std::optional<MemoryPlaybackOptions> options;
+        if (line.find("memoryPlayback") != std::string::npos && !parseMemoryPlaybackOptions(line, options)) {
+            sendJson(fd, buildErrorWithCode("invalid_request", "invalid memoryPlayback settings"));
+            return;
+        }
+        const auto result = m_callbacks.onBufferedCommand(cmd, jsonGetString(line, "path"),
+                                                        jsonGetString(line, "metadata"), options);
+        if (result) {
+            if (!result->ok) sendJson(fd, buildError("buffered playback command rejected"));
+            else if (result->generation == 0) sendJson(fd, buildOk());
+            else sendJson(fd, "{\"ok\":true,\"generation\":" + std::to_string(result->generation) + "}");
+            return;
+        }
+    }
+
     if (cmd == CMD_PLAY) {
         std::string path = jsonGetString(line, "path");
         std::string metadata = jsonGetString(line, "metadata");
@@ -463,8 +556,7 @@ void IPCServer::processLine(int fd, const std::string& line) {
         }
     } else if (cmd == CMD_STOP) {
         if (m_callbacks.onStop) {
-            sendJson(fd, buildOk());
-            m_callbacks.onStop();
+            sendJson(fd, m_callbacks.onStop() ? buildOk() : buildError("stop failed: session not released"));
         } else {
             sendJson(fd, buildError("stop not available"));
         }
@@ -508,9 +600,98 @@ void IPCServer::processLine(int fd, const std::string& line) {
         } else {
             sendJson(fd, buildError("select_target not available"));
         }
+    } else if (cmd == CMD_APPLY_DEVICE_SETTINGS) {
+        if (!m_callbacks.onApplyDeviceSettings) {
+            sendJson(fd, buildErrorWithCode("device_settings_unavailable",
+                                           "device settings apply is not available"));
+            return;
+        }
+
+        DeviceSettingsApplyRequest request;
+        std::string parseError;
+        if (!parseDeviceSettingsApplyRequest(line, request, parseError)) {
+            sendJson(fd, buildErrorWithCode("invalid_request", parseError));
+            return;
+        }
+
+        DeviceSettingsApplyResult rejected;
+        rejected.scope = request.scope;
+        rejected.baselineHash = request.baselineHash;
+        if (!m_statusProvider) {
+            rejected.errorCode = "playback_state_unavailable";
+            rejected.error = "playback state is unavailable; refusing device settings apply";
+            sendJson(fd, buildDeviceSettingsApplyJson(rejected));
+            return;
+        }
+        const StatusSnapshot status = m_statusProvider();
+        if (status.transport != "stopped") {
+            rejected.errorCode = "playback_active";
+            rejected.error = "device settings can only be applied while stopped";
+            sendJson(fd, buildDeviceSettingsApplyJson(rejected));
+            return;
+        }
+
+        sendJson(fd, buildDeviceSettingsApplyJson(m_callbacks.onApplyDeviceSettings(
+                           request.scope, request.baselineHash, request.changes)));
+    } else if (cmd == CMD_DIAGNOSTIC_START) {
+        if (!m_callbacks.onDiagnosticStart) {
+            sendJson(fd, buildErrorWithCode("diagnostic_unavailable",
+                                           "diagnostic start is not available"));
+            return;
+        }
+        DiagnosticFormat format;
+        format.format = jsonGetString(line, "format");
+        const double sampleRate = jsonGetNumber(line, "sample_rate", -1.0);
+        const double bitDepth = jsonGetNumber(line, "bit_depth", -1.0);
+        const double channels = jsonGetNumber(line, "channels", -1.0);
+        const bool integral = std::floor(sampleRate) == sampleRate &&
+                              std::floor(bitDepth) == bitDepth &&
+                              std::floor(channels) == channels;
+        if ((format.format != "pcm" && format.format != "dsd") || !integral ||
+            sampleRate <= 0 || sampleRate > 50000000 ||
+            channels <= 0 || channels > 8 ||
+            (format.format == "pcm" &&
+             bitDepth != 16 && bitDepth != 24 && bitDepth != 32) ||
+            (format.format == "dsd" && bitDepth != 1)) {
+            sendJson(fd, buildErrorWithCode("invalid_request",
+                                           "invalid diagnostic format"));
+            return;
+        }
+        format.sampleRate = static_cast<uint32_t>(sampleRate);
+        format.bitDepth = static_cast<uint32_t>(bitDepth);
+        format.channels = static_cast<uint32_t>(channels);
+        sendJson(fd, buildDiagnosticCommandJson(
+                         m_callbacks.onDiagnosticStart(format), true, &format));
+    } else if (cmd == CMD_DIAGNOSTIC_STOP) {
+        if (!m_callbacks.onDiagnosticStop) {
+            sendJson(fd, buildErrorWithCode("diagnostic_unavailable",
+                                           "diagnostic stop is not available"));
+            return;
+        }
+        sendJson(fd, buildDiagnosticCommandJson(m_callbacks.onDiagnosticStop(), false));
     } else {
         sendJson(fd, buildError("unknown command: " + cmd));
     }
+}
+
+std::string IPCServer::buildDiagnosticCommandJson(const DiagnosticSessionResult& result,
+                                                  bool active,
+                                                  const DiagnosticFormat* format) {
+    if (!result.ok) {
+        return buildErrorWithCode(result.errorCode.empty() ? "diagnostic_failed" : result.errorCode,
+                                  result.error.empty() ? "diagnostic command failed" : result.error);
+    }
+    std::ostringstream json;
+    json << "{\"ok\":true,\"diagnostic\":{\"active\":"
+         << (active ? "true" : "false");
+    if (active && format) {
+        json << ",\"format\":\"" << format->format
+             << "\",\"sampleRate\":" << format->sampleRate
+             << ",\"bitDepth\":" << format->bitDepth
+             << ",\"channels\":" << format->channels;
+    }
+    json << "}}";
+    return json.str();
 }
 
 //=============================================================================
@@ -522,13 +703,20 @@ void IPCServer::notifyStateChange(const std::string& state) {
     broadcast(json);
 }
 
+void IPCServer::notifyBufferedState(const StatusSnapshot& status) {
+    broadcastBestEffort(buildEvent("state_change", "\"transport\":" + quotedJson(status.transport) +
+        ",\"path\":" + quotedJson(status.path) + bufferedIdentity(status)));
+}
+
 void IPCServer::notifyTrackChange(const std::string& path, uint32_t sampleRate, uint32_t bitDepth,
-                                   uint32_t channels, const std::string& format, double duration) {
+                                   uint32_t channels, const std::string& format, double duration, uint64_t generation) {
     char fields[1024];
     snprintf(fields, sizeof(fields),
-        "\"path\":\"%s\",\"sampleRate\":%u,\"bitDepth\":%u,\"channels\":%u,\"format\":\"%s\",\"duration\":%.1f",
-        path.c_str(), sampleRate, bitDepth, channels, format.c_str(), duration);
-    broadcastBestEffort(buildEvent("track_change", fields));
+        "\"sampleRate\":%u,\"bitDepth\":%u,\"channels\":%u,\"format\":\"%s\",\"duration\":%.1f",
+        sampleRate, bitDepth, channels, format.c_str(), duration);
+    auto message = std::string(fields) + ",\"path\":" + quotedJson(path);
+    if (generation) message += ",\"generation\":" + std::to_string(generation);
+    broadcastBestEffort(buildEvent("track_change", message));
 }
 
 void IPCServer::notifyPosition(double position, double duration) {
@@ -558,6 +746,14 @@ void IPCServer::notifySeekComplete(double position, bool ok) {
 
 void IPCServer::setCallbacks(const Callbacks& callbacks) {
     m_callbacks = callbacks;
+}
+
+void IPCServer::setDiagnosticCountersProvider(DiagnosticCountersProvider provider) {
+    m_diagnosticCountersProvider = std::move(provider);
+}
+
+void IPCServer::setMaintenanceProvider(MaintenanceProvider provider) {
+    m_maintenanceProvider = std::move(provider);
 }
 
 //=============================================================================
@@ -602,6 +798,37 @@ void IPCServer::sendStatus(int fd) {
     sendJson(fd, buildOkWithStatus(snapshot));
 }
 
+void IPCServer::sendDiagnosticCounters(int fd) {
+    if (!m_diagnosticCountersProvider) {
+        sendJson(fd, buildError("diagnostic_counters not available"));
+        return;
+    }
+
+    const DiagnosticCounters counters = m_diagnosticCountersProvider();
+    sendJson(fd, "{\"ok\":true,\"diagnostic_counters\":" +
+                     buildDiagnosticCountersJson(counters) + "}");
+}
+
+void IPCServer::sendConfigSchema(int fd) {
+    sendJson(fd, "{\"ok\":true,\"config_schema\":" +
+                     buildConfigSchemaJson() + "}");
+}
+
+void IPCServer::sendConfigStatus(int fd) {
+    if (!m_statusProvider) {
+        sendJson(fd, buildError("config status not available"));
+        return;
+    }
+
+    const StatusSnapshot snapshot = m_statusProvider();
+    if (!snapshot.hasConfigStatus) {
+        sendJson(fd, buildError("config status not available"));
+        return;
+    }
+    sendJson(fd, "{\"ok\":true,\"config_status\":" +
+                     buildConfigStatusJson(snapshot.configStatus) + "}");
+}
+
 //=============================================================================
 // JSON Helpers
 //=============================================================================
@@ -609,15 +836,49 @@ void IPCServer::sendStatus(int fd) {
 std::string IPCServer::buildStatusJson(const StatusSnapshot& s) {
     char buf[1024];
     snprintf(buf, sizeof(buf),
-        "{\"transport\":\"%s\",\"path\":\"%s\",\"position\":%.1f,\"duration\":%.1f,"
+        "{\"transport\":\"%s\",\"position\":%.1f,\"duration\":%.1f,"
         "\"sampleRate\":%u,\"bitDepth\":%u,\"channels\":%u,\"format\":\"%s\","
         "\"dsdRate\":%d,\"bufferLevel\":%.2f,\"trackNumber\":%d,"
-        "\"sinkOnline\":%s,\"sinkBitDepth\":%d}",
-        s.transport.c_str(), s.path.c_str(), s.position, s.duration,
+        "\"sinkOnline\":%s,\"sinkBitDepth\":%d,\"configSchemaVersion\":1",
+        s.transport.c_str(), s.position, s.duration,
         s.sampleRate, s.bitDepth, s.channels, s.format.c_str(),
         s.dsdRate, s.bufferLevel, s.trackNumber,
         s.sinkOnline ? "true" : "false", s.sinkBitDepth);
-    return buf;
+    std::string result = std::string(buf) + ",\"path\":" + quotedJson(s.path);
+    if (s.memoryPlaybackVersion) result += ",\"memoryPlaybackVersion\":" + std::to_string(s.memoryPlaybackVersion);
+    if (s.generation) {
+        result += bufferedIdentity(s);
+        result += ",\"memoryCacheBytes\":" + std::to_string(s.memoryCacheBytes);
+        result += ",\"memoryCachePeakBytes\":" + std::to_string(s.memoryCachePeakBytes);
+    }
+    return result + '}';
+}
+
+std::string IPCServer::buildDiagnosticCountersJson(const DiagnosticCounters& counters) {
+    // schemaVersion 2 adds the nanosecond percentiles. The microsecond fields
+    // are still emitted, rounded up, so a schema 1 consumer keeps working.
+    return std::string("{\"schemaVersion\":2,\"sequence\":")
+        + std::to_string(counters.sequence)
+        + ",\"streamCallbacks\":" + std::to_string(counters.streamCallbacks)
+        + ",\"pushes\":" + std::to_string(counters.pushes)
+        + ",\"underruns\":" + std::to_string(counters.underruns)
+        + ",\"rebufferEntries\":" + std::to_string(counters.rebufferEntries)
+        + ",\"reconnects\":" + std::to_string(counters.reconnects)
+        + ",\"sdkErrors\":" + std::to_string(counters.sdkErrors)
+        + ",\"bytesSent\":" + std::to_string(counters.bytesSent)
+        + ",\"maxCallbackNs\":" + std::to_string(counters.maxCallbackNs)
+        + ",\"p50CallbackNs\":" + std::to_string(counters.p50CallbackNs)
+        + ",\"p95CallbackNs\":" + std::to_string(counters.p95CallbackNs)
+        + ",\"p99CallbackNs\":" + std::to_string(counters.p99CallbackNs)
+        + ",\"maxCallbackUs\":" + std::to_string(counters.maxCallbackUs)
+        + ",\"p50CallbackUs\":" + std::to_string(counters.p50CallbackUs)
+        + ",\"p95CallbackUs\":" + std::to_string(counters.p95CallbackUs)
+        + ",\"p99CallbackUs\":" + std::to_string(counters.p99CallbackUs)
+        + ",\"latencyUs\":" + std::to_string(counters.latencyUs)
+        + ",\"bufferLevelPermille\":" +
+          std::to_string(counters.bufferLevelPermille)
+        + ",\"online\":" + (counters.online ? "true" : "false")
+        + "}";
 }
 
 std::string IPCServer::buildTargetsJson(const std::vector<TargetInfo>& targets) {
@@ -664,6 +925,16 @@ std::string IPCServer::buildError(const std::string& message) {
     std::string safe = message;
     std::replace(safe.begin(), safe.end(), '"', '\'');
     return "{\"ok\":false,\"error\":\"" + safe + "\"}";
+}
+
+std::string IPCServer::buildErrorWithCode(const std::string& code,
+                                           const std::string& message) {
+    std::string safeCode = code;
+    std::string safeMessage = message;
+    std::replace(safeCode.begin(), safeCode.end(), '"', '\'');
+    std::replace(safeMessage.begin(), safeMessage.end(), '"', '\'');
+    return "{\"ok\":false,\"errorCode\":\"" + safeCode +
+           "\",\"error\":\"" + safeMessage + "\"}";
 }
 
 std::string IPCServer::buildEvent(const std::string& eventName, const std::string& fields) {

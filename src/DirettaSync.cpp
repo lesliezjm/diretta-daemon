@@ -1,3 +1,4 @@
+#include "DpdkNic.h"
 /**
  * @file DirettaSync.cpp
  * @brief Unified Diretta sync implementation
@@ -9,10 +10,103 @@
 #include "DirettaSync.h"
 #include <stdexcept>
 #include <iomanip>
+#include <limits>
+#include <list>
 #include <pthread.h>
 #include <sched.h>
 
 namespace {
+
+#if DIRETTA_SDK_RELEASE_NO == 160
+constexpr char kDeviceSettingsUnavailable[] = "SDK 160 does not expose Target or Sink settings";
+#else
+class SdkDeviceSettingsBackend final : public DeviceSettingsBackend {
+public:
+    SdkDeviceSettingsBackend(DIRETTA::Find& finder, const ACQUA::IPAddress& address)
+        : m_finder(finder), m_address(address) {}
+
+    std::vector<DeviceSetting> read(DeviceSettingScope scope, bool defaults) override {
+        m_lastError.clear();
+        std::list<DIRETTA::Find::TargetSettingInfo> info;
+        const bool ok = scope == DeviceSettingScope::TARGET
+            ? m_finder.TargetSetting(m_address, info, defaults)
+            : m_finder.SinkSetting(m_address, info, defaults);
+        if (!ok) {
+            m_lastError = std::string("SDK ") + deviceSettingScopeName(scope) +
+                          " settings read failed";
+            return {};
+        }
+
+        std::vector<SdkDeviceSettingRecord> records;
+        records.reserve(info.size());
+        for (const auto& sdkSetting : info) {
+            SdkDeviceSettingRecord record;
+            record.sdkType = static_cast<int>(sdkSetting.Type);
+            record.label = sdkSetting.Label;
+            record.str = sdkSetting.Str;
+            record.select = sdkSetting.Select;
+            record.value = sdkSetting.Val;
+            record.minimum = sdkSetting.Min;
+            record.maximum = sdkSetting.Max;
+            record.defaultValue = sdkSetting.Def;
+            records.push_back(std::move(record));
+        }
+        std::vector<DeviceSetting> settings;
+        std::string schemaError;
+        if (!deviceSettingsFromSdkRecords(records, settings, schemaError)) {
+            m_lastError = schemaError;
+            return {};
+        }
+        return settings;
+    }
+
+    std::string lastError() const override { return m_lastError; }
+
+    bool setString(DeviceSettingScope scope, std::uint16_t index,
+                   const std::string& value) override {
+        return scope == DeviceSettingScope::TARGET
+            ? m_finder.setTargetSetting(m_address, index, value)
+            : m_finder.setSinkSetting(m_address, index, value);
+    }
+
+    bool setValue(DeviceSettingScope scope, std::uint16_t index,
+                  std::uint16_t value) override {
+        return scope == DeviceSettingScope::TARGET
+            ? m_finder.setTargetSetting(m_address, index, value)
+            : m_finder.setSinkSetting(m_address, index, value);
+    }
+
+    bool setCombined(DeviceSettingScope scope, std::uint16_t index,
+                     const std::string& value, std::uint16_t number) override {
+        return scope == DeviceSettingScope::TARGET
+            ? m_finder.setTargetSetting(m_address, index, value, number)
+            : m_finder.setSinkSetting(m_address, index, value, number);
+    }
+
+    bool finalize(DeviceSettingScope scope, bool commit) override {
+        return scope == DeviceSettingScope::TARGET
+            ? m_finder.TargetSettingFinale(m_address, commit)
+            : m_finder.SinkSettingFinale(m_address, commit);
+    }
+
+private:
+    DIRETTA::Find& m_finder;
+    ACQUA::IPAddress m_address;
+    std::string m_lastError;
+};
+#endif
+
+uint16_t sdkSupportedMsModes(const DIRETTA::Sync::Info& info) {
+#if DIRETTA_SDK_RELEASE_NO == 160
+    uint16_t mode = 0;
+    if (info.checkSinkSupportMSmode1()) mode |= 0x01;
+    if (info.checkSinkSupportMSmode2()) mode |= 0x02;
+    if (info.checkSinkSupportMSmode3()) mode |= 0x04;
+    return mode;
+#else
+    return info.supportMSmode;
+#endif
+}
 
 // G1: Interruptible wait helper for format transitions
 // Uses condition variable instead of sleep_for to allow shutdown interruption
@@ -51,17 +145,6 @@ bool setRealtimePriority(int priority = 50) {
     return true;
 }
 
-const char* pcmOutputModeName(PcmOutputMode mode) {
-    switch (mode) {
-        case PcmOutputMode::AUTO: return "auto";
-        case PcmOutputMode::FORCE_16: return "force16";
-        case PcmOutputMode::FORCE_24: return "force24";
-        case PcmOutputMode::FORCE_32: return "force32";
-        case PcmOutputMode::PREFER_32: return "prefer32";
-    }
-    return "auto";
-}
-
 DIRETTA::FormatID pcmFormatIdForBits(int bits) {
     switch (bits) {
         case 16: return DIRETTA::FormatID::FMT_PCM_SIGNED_16;
@@ -69,6 +152,17 @@ DIRETTA::FormatID pcmFormatIdForBits(int bits) {
         case 32: return DIRETTA::FormatID::FMT_PCM_SIGNED_32;
         default: throw std::runtime_error("Invalid PCM bit depth");
     }
+}
+
+bool isExpectedSinkConfigurationError(const std::string& error) {
+    return error == "Invalid PCM bit depth" ||
+           error == "Forced PCM output mode is not supported by sink" ||
+           error == "No supported PCM format found" ||
+           error == "No supported DSD format found";
+}
+
+bool isSdkTransferProfileRejection(const std::string& error) {
+    return error.rfind("SDK rejected transfer mode ", 0) == 0;
 }
 
 const char* yesNo(bool value) {
@@ -86,6 +180,27 @@ std::string pcmConversionName(int inputBits, int sinkBits, int inputBps, int dir
     }
 
     return name.str();
+}
+
+std::string sdkMsModeName(int value) {
+    switch (value) {
+        case 0: return "none";
+        case 1: return "ms1";
+        case 2: return "ms2";
+        case 4: return "ms3";
+        case 5: return "auto";
+        default: return "unavailable";
+    }
+}
+
+std::string sdkProfileModeName(DIRETTA::Profile::ModeType mode) {
+    switch (mode) {
+        case DIRETTA::Profile::VARIABLE: return "variable";
+        case DIRETTA::Profile::FIX: return "fix";
+        case DIRETTA::Profile::RANDOM: return "random";
+        case DIRETTA::Profile::TRIANGOLO: return "triangolo";
+    }
+    return "unknown";
 }
 
 class RingAccessGuard {
@@ -119,6 +234,92 @@ private:
     std::atomic<int>& users_;
     bool active_;
 };
+
+class StreamCallbackDiagnosticsGuard final {
+public:
+    explicit StreamCallbackDiagnosticsGuard(DirettaDiagnostics& diagnostics) noexcept
+        : diagnostics_(diagnostics), started_(std::chrono::steady_clock::now()) {}
+
+    ~StreamCallbackDiagnosticsGuard() noexcept {
+        // Nanoseconds, not microseconds: this callback routinely completes in
+        // well under a microsecond, and duration_cast truncates toward zero, so
+        // the microsecond form reported every sample as 0 and made the
+        // histogram's percentiles a constant.
+        const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - started_).count();
+        diagnostics_.recordStreamCallbackNs(
+            elapsed > 0 ? static_cast<uint64_t>(elapsed) : uint64_t{0});
+    }
+
+    StreamCallbackDiagnosticsGuard(const StreamCallbackDiagnosticsGuard&) = delete;
+    StreamCallbackDiagnosticsGuard& operator=(const StreamCallbackDiagnosticsGuard&) = delete;
+
+private:
+    DirettaDiagnostics& diagnostics_;
+    std::chrono::steady_clock::time_point started_;
+};
+
+class SelfProfileBackend final : public TransferProfileBackend {
+public:
+    explicit SelfProfileBackend(DIRETTA::Sync& sync) : sync_(sync) {}
+
+    bool configTransferFix(unsigned int cycleUs, int fragments) override {
+        return sync_.configTransferFix(ACQUA::Clock::MicroSeconds(cycleUs), fragments);
+    }
+    bool configTransferVar(unsigned int cycleUs, int fragments) override {
+        return sync_.configTransferVar(ACQUA::Clock::MicroSeconds(cycleUs), fragments);
+    }
+    bool configTransferVarMax(unsigned int cycleUs) override {
+        sync_.configTransferVarMax(ACQUA::Clock::MicroSeconds(cycleUs));
+        return true;
+    }
+    bool configTransferFixAuto(unsigned int cycleUs) override {
+        return sync_.configTransferFixAuto(ACQUA::Clock::MicroSeconds(cycleUs));
+    }
+    bool configTransferVarAuto(unsigned int cycleUs) override {
+        return sync_.configTransferVarAuto(ACQUA::Clock::MicroSeconds(cycleUs));
+    }
+    bool configTransferRandom(unsigned int minCycleUs, unsigned int cycleUs,
+                              int fragments) override {
+        return sync_.configTransferRandom(
+            ACQUA::Clock::MicroSeconds(minCycleUs),
+            ACQUA::Clock::MicroSeconds(cycleUs), fragments);
+    }
+
+private:
+    DIRETTA::Sync& sync_;
+};
+
+class TargetProfileBackend final : public TransferProfileBackend {
+public:
+    explicit TargetProfileBackend(DIRETTA::ProfileMaker& maker) : maker_(maker) {}
+
+    bool configTransferFix(unsigned int cycleUs, int fragments) override {
+        return maker_.configTransferFix(ACQUA::Clock::MicroSeconds(cycleUs), fragments);
+    }
+    bool configTransferVar(unsigned int cycleUs, int fragments) override {
+        return maker_.configTransferVar(ACQUA::Clock::MicroSeconds(cycleUs), fragments);
+    }
+    bool configTransferVarMax(unsigned int /*cycleUs*/) override {
+        maker_.configTransferSizeMax();
+        return true;
+    }
+    bool configTransferFixAuto(unsigned int cycleUs) override {
+        return maker_.configTransferFixAuto(ACQUA::Clock::MicroSeconds(cycleUs));
+    }
+    bool configTransferVarAuto(unsigned int cycleUs) override {
+        return maker_.configTransferVarAuto(ACQUA::Clock::MicroSeconds(cycleUs));
+    }
+    bool configTransferRandom(unsigned int minCycleUs, unsigned int cycleUs,
+                              int fragments) override {
+        return maker_.configTransferRandom(
+            ACQUA::Clock::MicroSeconds(minCycleUs),
+            ACQUA::Clock::MicroSeconds(cycleUs), fragments);
+    }
+
+private:
+    DIRETTA::ProfileMaker& maker_;
+};
 } // namespace
 
 //=============================================================================
@@ -135,6 +336,193 @@ DirettaSync::~DirettaSync() {
     DIRETTA_LOG("Destroyed");
 }
 
+#ifdef DIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS
+void DirettaSync::diagnosticsTestSetEnabled(bool enabled) noexcept {
+    m_enabled.store(enabled, std::memory_order_release);
+}
+
+void DirettaSync::diagnosticsTestSetOnline(bool online, uint64_t latencyUs) noexcept {
+    m_diagnosticsTestLatencyUs.store(latencyUs, std::memory_order_relaxed);
+    m_diagnosticsTestOnline.store(online ? 1 : 0, std::memory_order_release);
+}
+
+void DirettaSync::diagnosticsTestConfigurePcm(std::size_t ringSize, int bytesPerBuffer) {
+    if (ringSize < 2 || bytesPerBuffer <= 0) {
+        return;
+    }
+
+    m_ringBuffer.resize(ringSize, 0x00);
+    m_sampleRate.store(44100, std::memory_order_release);
+    m_channels.store(2, std::memory_order_release);
+    m_bytesPerSample.store(2, std::memory_order_release);
+    m_inputBytesPerSample.store(2, std::memory_order_release);
+    m_inputBitDepth.store(16, std::memory_order_release);
+    m_sinkBitDepth.store(16, std::memory_order_release);
+    m_bytesPerBuffer.store(bytesPerBuffer, std::memory_order_release);
+    m_bytesPerFrame.store(4, std::memory_order_release);
+    m_framesPerBufferRemainder.store(0, std::memory_order_release);
+    m_framesPerBufferAccumulator.store(0, std::memory_order_release);
+    m_need24BitPack.store(false, std::memory_order_release);
+    m_need16To32Upsample.store(false, std::memory_order_release);
+    m_need16To24Upsample.store(false, std::memory_order_release);
+    m_isDsdMode.store(false, std::memory_order_release);
+    m_dsdConversionMode.store(DirettaRingBuffer::DSDConversionMode::Passthrough,
+                              std::memory_order_release);
+    m_currentFormat = AudioFormat(44100, 16, 2);
+
+    m_prefillTarget = 0;
+    m_prefillComplete.store(true, std::memory_order_release);
+    m_postOnlineDelayDone.store(true, std::memory_order_release);
+    m_silenceBuffersRemaining.store(0, std::memory_order_release);
+    m_stabilizationCount.store(0, std::memory_order_release);
+    m_stopRequested.store(false, std::memory_order_release);
+    m_draining.store(false, std::memory_order_release);
+    m_rebuffering.store(false, std::memory_order_release);
+    m_cachedFormatGen = UINT32_MAX;
+    m_cachedConsumerGen = UINT32_MAX;
+    m_formatGeneration.fetch_add(1, std::memory_order_release);
+    m_consumerStateGen.fetch_add(1, std::memory_order_release);
+}
+
+void DirettaSync::diagnosticsTestFillBuffer(std::size_t bytes) {
+    const std::size_t accepted = std::min(bytes, m_ringBuffer.getFreeSpace());
+    if (accepted == 0) {
+        return;
+    }
+
+    std::vector<uint8_t> data(accepted, 0x00);
+    m_ringBuffer.push(data.data(), accepted);
+}
+
+void DirettaSync::diagnosticsTestSetPrefillComplete(bool complete) noexcept {
+    m_prefillComplete.store(complete, std::memory_order_release);
+}
+
+void DirettaSync::diagnosticsTestRecordSdkError() noexcept {
+    m_diagnostics.recordSdkError();
+}
+#endif
+
+namespace {
+
+DeviceSettingsTarget selectedDeviceSettingsTarget(bool selected,
+                                                  const ACQUA::IPAddress& address,
+                                                  const std::string& name,
+                                                  const std::string& output,
+                                                  std::uint64_t productId) {
+    DeviceSettingsTarget target;
+    target.selected = selected;
+    target.name = name;
+    target.output = output;
+    target.address = address.get_full_str();
+    target.productId = productId;
+    return target;
+}
+
+DeviceSettingsReadResult deviceSettingsReadError(DeviceSettingScope scope,
+                                                 const DeviceSettingsTarget& target,
+                                                 const std::string& message) {
+    DeviceSettingsReadResult result;
+    result.scope = scope;
+    result.target = target;
+    result.errorCode = "device_settings_unavailable";
+    result.error = message;
+    return result;
+}
+
+DeviceSettingsApplyResult deviceSettingsApplyError(DeviceSettingScope scope,
+                                                   const DeviceSettingsTarget& target,
+                                                   const std::string& message) {
+    DeviceSettingsApplyResult result;
+    result.scope = scope;
+    result.target = target;
+    result.errorCode = "device_settings_unavailable";
+    result.error = message;
+    return result;
+}
+
+}  // namespace
+
+DeviceSettingsReadResult DirettaSync::readDeviceSettings(DeviceSettingScope scope,
+                                                         bool defaults) {
+    const bool selected = m_enabled.load(std::memory_order_acquire) &&
+                          !m_targetAddress.is_empty_address();
+    const DeviceSettingsTarget target = selectedDeviceSettingsTarget(
+        selected, m_targetAddress, m_targetName, m_targetOutput, m_targetProductId);
+#if DIRETTA_SDK_RELEASE_NO == 160
+    static_cast<void>(defaults);
+    return deviceSettingsReadError(scope, target, kDeviceSettingsUnavailable);
+#else
+    if (!selected) {
+        DeviceSettingsAdapter adapter(nullptr, target);
+        return adapter.read(scope, defaults);
+    }
+
+    DIRETTA::Find::Setting findSettings;
+    findSettings.Loopback = false;
+    findSettings.ProductID = 0;
+    findSettings.Name = m_config.rendererName;
+    findSettings.MyID = 0;
+    DIRETTA::Find finder(findSettings);
+    if (!finder.open()) {
+        return deviceSettingsReadError(scope, target, "SDK finder could not open");
+    }
+
+    SdkDeviceSettingsBackend backend(finder, m_targetAddress);
+    DeviceSettingsAdapter adapter(&backend, target);
+    DeviceSettingsReadResult result = adapter.read(scope, defaults);
+    finder.close();
+    return result;
+#endif
+}
+
+DeviceSettingsApplyResult DirettaSync::applyDeviceSettings(
+    DeviceSettingScope scope, const std::string& baselineHash,
+    const std::vector<DeviceSettingChange>& changes) {
+    const bool selected = m_enabled.load(std::memory_order_acquire) &&
+                          !m_targetAddress.is_empty_address();
+    const DeviceSettingsTarget target = selectedDeviceSettingsTarget(
+        selected, m_targetAddress, m_targetName, m_targetOutput, m_targetProductId);
+#if DIRETTA_SDK_RELEASE_NO == 160
+    static_cast<void>(baselineHash);
+    static_cast<void>(changes);
+    return deviceSettingsApplyError(scope, target, kDeviceSettingsUnavailable);
+#else
+    if (!selected) {
+        DeviceSettingsAdapter adapter(nullptr, target);
+        return adapter.apply(scope, baselineHash, changes);
+    }
+
+    DIRETTA::Find::Setting findSettings;
+    findSettings.Loopback = false;
+    findSettings.ProductID = 0;
+    findSettings.Name = m_config.rendererName;
+    findSettings.MyID = 0;
+    DIRETTA::Find finder(findSettings);
+    if (!finder.open()) {
+        return deviceSettingsApplyError(scope, target, "SDK finder could not open");
+    }
+
+    SdkDeviceSettingsBackend backend(finder, m_targetAddress);
+    DeviceSettingsAdapter adapter(&backend, target);
+    DeviceSettingsApplyResult result = adapter.apply(scope, baselineHash, changes);
+    finder.close();
+    return result;
+#endif
+}
+
+void DirettaSync::statusUpdate() {
+    if (!m_sdkOpen.load(std::memory_order_acquire)) return;
+
+    const bool online = is_online();
+    if (online) {
+        captureSdkReadback(true);
+    } else {
+        markSdkReadbackOffline();
+    }
+    refreshStatusSnapshot(online, online ? "SDK status update" : "target offline");
+}
+
 //=============================================================================
 // Initialization (Enable/Disable like MPD)
 //=============================================================================
@@ -147,6 +535,7 @@ bool DirettaSync::enable(const DirettaConfig& config,
     }
 
     m_config = config;
+    m_statusStore.replace(makeStartupStatus(m_config));
     DIRETTA_LOG("Enabling...");
 
     if (!discoverTarget(stopSignal)) {
@@ -170,8 +559,9 @@ bool DirettaSync::enable(const DirettaConfig& config,
     return true;
 }
 
-void DirettaSync::disable() {
+bool DirettaSync::disable() {
     DIRETTA_LOG("Disabling...");
+    markSdkReadbackOffline();
 
     // G1: Signal any pending format transition waits to wake up immediately
     {
@@ -181,13 +571,13 @@ void DirettaSync::disable() {
     m_transitionCv.notify_all();
 
     if (m_open) {
-        close();
+        if (!close()) return false;
     }
 
     if (m_enabled) {
-        shutdownWorker();
+        m_stopRequested = true;
         if (m_sdkOpen) {
-            DIRETTA::Sync::close();
+            closeSdkForClose();
             m_sdkOpen = false;
         }
         m_calculator.reset();
@@ -196,22 +586,229 @@ void DirettaSync::disable() {
 
     m_hasPreviousFormat = false;
     DIRETTA_LOG("Disabled");
+    return true;
 }
 
 bool DirettaSync::openSDK() {
-    ACQUA::Clock infoCycle = ACQUA::Clock::MicroSeconds(m_config.infoCycle);
-
-    int threadMode = m_config.threadMode;
-    if (m_config.cpuAudio >= 0) {
-        threadMode |= 16;  // OCCUPIED: ask SDK to pin its occupied thread.
-        DIRETTA_LOG("CPU affinity: SDK thread pinned to core " << m_config.cpuAudio
-                    << " (threadMode=" << threadMode << ")");
+#ifdef DIRETTA_SYNC_LIFECYCLE_TEST_SEAMS
+    if (m_testOpenSdk) {
+        const bool opened = m_testOpenSdk();
+        if (opened) m_sdkOpen = true;
+        return opened;
+    }
+#endif
+    const SyncOpenArguments args = makeSyncOpenArguments(m_config);
+    bool opened = false;
+    try {
+        opened = DIRETTA::Sync::open(
+            static_cast<DIRETTA::Sync::THRED_MODE>(args.threadMode),
+            ACQUA::Clock::MicroSeconds(args.infoCycleUs),
+#if DIRETTA_SDK_RELEASE_NO != 160
+            args.interfaceNo,
+#endif
+            args.rendererName,
+            args.rendererId,
+            args.cpuMain,
+            args.cpuOther,
+            args.cpuOtherRange,
+            static_cast<DIRETTA::Sync::MSMODE>(sdkMsModeValue(args.msModeRequest))
+#if DIRETTA_SDK_RELEASE_NO == 160
+            , false, createDedicatedNicSocket(), createDedicatedNicSocket()
+#endif
+        );
+    } catch (...) {
+        m_diagnostics.recordSdkError();
+        throw;
     }
 
-    return DIRETTA::Sync::open(
-        DIRETTA::Sync::THRED_MODE(threadMode),
-        infoCycle, 0, "DirettaRenderer", 0x44525400,
-        m_config.cpuAudio, m_config.cpuOther, 0, DIRETTA::Sync::MSMODE_AUTO);
+    if (!opened) {
+        m_diagnostics.recordSdkError();
+        return false;
+    }
+
+    m_sdkOpen = true;
+    captureSdkReadback(false);
+    DIRETTA_LOG("Opened SDK Sync name=" << args.rendererName
+                << " threadMode=" << args.threadMode
+                << " infoCycle=" << args.infoCycleUs << "us"
+                << " cpuMain=" << args.cpuMain
+                << " cpuOther=" << args.cpuOther
+                << " cpuOtherRange=" << args.cpuOtherRange
+                << " msRequest=" << msModeRequestName(args.msModeRequest));
+    return opened;
+}
+
+void DirettaSync::captureSdkReadback(bool online) {
+    int cpuMain = -1;
+    int cpuOther = -1;
+    int cpuOtherRange = 0;
+    const DIRETTA::Sync::THRED_MODE mode = currentWorkMode(
+        cpuMain, cpuOther, cpuOtherRange);
+
+    m_effectiveThreadMode.store(static_cast<int>(mode), std::memory_order_release);
+    m_effectiveCpuMain.store(cpuMain, std::memory_order_release);
+    m_effectiveCpuOther.store(cpuOther, std::memory_order_release);
+    m_effectiveCpuOtherRange.store(cpuOtherRange, std::memory_order_release);
+
+    if (online && is_online()) {
+        m_effectiveMsMode.store(static_cast<int>(is_MSmode()),
+                                std::memory_order_release);
+        m_msModeAvailable.store(true, std::memory_order_release);
+    } else {
+        markSdkReadbackOffline();
+    }
+}
+
+void DirettaSync::markSdkReadbackOffline() {
+    m_msModeAvailable.store(false, std::memory_order_release);
+}
+
+void DirettaSync::refreshStatusSnapshot(bool online, const char* reason) {
+    DirettaStatusSnapshot status = m_statusStore.snapshot();
+    if (status.parameters.empty()) {
+        status = makeStartupStatus(m_config);
+    }
+
+    const bool actualOnline = online && is_online();
+    if (!actualOnline) {
+        for (auto& [key, parameter] : status.parameters) {
+            (void)key;
+            if (parameter.state == ParameterState::ERROR) continue;
+            parameter.effective = "unavailable";
+            parameter.state = ParameterState::UNAVAILABLE;
+            parameter.reason = reason != nullptr ? reason : "not connected";
+        }
+        status.runtime.online = false;
+        status.runtime.cycleTimeUs = 0;
+        status.runtime.cycleMinTimeUs = 0;
+        status.runtime.cycleSizeBytes = 0;
+        status.runtime.cyclePackets = 0;
+        status.runtime.transferMode = "unavailable";
+        status.runtime.msModeEffective = "unavailable";
+        status.runtime.latencyUs = 0;
+        m_statusStore.replace(status);
+        return;
+    }
+
+    const SyncReadback readback = getSyncReadback();
+    const std::uint64_t cycleTimeUs = getCycleTime().getMicroSeconds();
+    const std::uint64_t cycleMinTimeUs = getMinCycleTime().getMicroSeconds();
+    const std::string selectedTransfer = transferModeName(getEffectiveTransferMode());
+    const std::string sdkTransfer = sdkProfileModeName(getMode());
+    const std::string msEffective = readback.msModeAvailable
+        ? sdkMsModeName(readback.msModeEffective)
+        : "unavailable";
+
+    auto setEffective = [&](const char* key, const std::string& effective,
+                            const std::string& updateReason) {
+        ParameterStatus& parameter = status.parameters[key];
+        parameter.effective = effective;
+        parameter.state = parameter.requested == effective
+            ? ParameterState::EFFECTIVE
+            : ParameterState::ADJUSTED;
+        parameter.reason = updateReason;
+    };
+
+    setEffective("THREAD_MODE", std::to_string(readback.currentThreadMode),
+                 "SDK currentWorkMode()");
+    setEffective("CPU_AUDIO", std::to_string(readback.cpuMain),
+                 "SDK currentWorkMode(cpuMain,...)");
+    setEffective("CPU_OTHER", std::to_string(readback.cpuOther),
+                 "SDK currentWorkMode(...,cpuOther,...)");
+    setEffective("CPU_OTHER_RANGE", std::to_string(readback.cpuOtherRange),
+                 "SDK currentWorkMode(...,rngOther)");
+    setEffective("CYCLE_TIME", std::to_string(cycleTimeUs),
+                 "SDK getCycleTime()");
+    setEffective("CYCLE_MIN_TIME", std::to_string(cycleMinTimeUs),
+                 "SDK getMinCycleTime()");
+    setEffective("MTU", std::to_string(m_effectiveMTU),
+                 "value passed to SDK setSink()");
+    setEffective("TRANSFER_MODE", selectedTransfer,
+                 "selected=" + selectedTransfer + "; SDK getMode()=" + sdkTransfer);
+
+    ParameterStatus& fragments = status.parameters["TRANSFER_FRAGMENTS"];
+    fragments.effective = "unavailable";
+    fragments.state = ParameterState::UNAVAILABLE;
+    fragments.reason = "SDK149.8 has no transfer-fragment getter";
+
+    if (m_isDsdMode.load(std::memory_order_acquire)) {
+        ParameterStatus& pcm = status.parameters["PCM_OUTPUT_MODE"];
+        pcm.effective = "not_applicable";
+        pcm.state = ParameterState::UNSUPPORTED;
+        pcm.reason = "PCM output mode does not apply to DSD";
+    } else {
+        const int sinkBits = m_sinkBitDepth.load(std::memory_order_acquire);
+        if (sinkBits > 0) {
+            setEffective("PCM_OUTPUT_MODE",
+                         std::to_string(sinkBits) + "bit/" +
+                             pcmOutputModeName(m_config.pcmOutputMode),
+                         "negotiated sink bit depth and conversion policy");
+        } else {
+            ParameterStatus& pcm = status.parameters["PCM_OUTPUT_MODE"];
+            pcm.effective = "unavailable";
+            pcm.state = ParameterState::UNAVAILABLE;
+            pcm.reason = "sink format has not been negotiated";
+        }
+    }
+
+    ParameterStatus& targetLimit = status.parameters["TARGET_PROFILE_LIMIT"];
+    targetLimit.effective = "unavailable";
+    targetLimit.state = ParameterState::UNAVAILABLE;
+    targetLimit.reason = "SDK149.8 exposes no target-profile-limit getter";
+
+    ParameterStatus& infoCycle = status.parameters["INFO_CYCLE"];
+    infoCycle.effective = "unavailable";
+    infoCycle.state = ParameterState::UNAVAILABLE;
+    infoCycle.reason = "SDK149.8 exposes no info-cycle getter";
+
+    ParameterStatus& renderer = status.parameters["RENDERER_NAME"];
+    renderer.effective = "unavailable";
+    renderer.state = ParameterState::UNAVAILABLE;
+    renderer.reason = "SDK149.8 exposes no renderer-name getter";
+
+    if (readback.msModeAvailable) {
+        setEffective("MS_MODE_REQUEST", msEffective,
+                     "SDK is_MSmode() while online");
+        ParameterStatus& msEffectiveParameter = status.parameters["MS_MODE_EFFECTIVE"];
+        msEffectiveParameter.effective = msEffective;
+        msEffectiveParameter.state = ParameterState::EFFECTIVE;
+        msEffectiveParameter.reason = "SDK is_MSmode() while online";
+    } else {
+        ParameterStatus& msRequest = status.parameters["MS_MODE_REQUEST"];
+        msRequest.effective = "unavailable";
+        msRequest.state = ParameterState::UNAVAILABLE;
+        msRequest.reason = "SDK is_MSmode() is unavailable while offline";
+        ParameterStatus& msEffectiveParameter = status.parameters["MS_MODE_EFFECTIVE"];
+        msEffectiveParameter.effective = "unavailable";
+        msEffectiveParameter.state = ParameterState::UNAVAILABLE;
+        msEffectiveParameter.reason = "SDK is_MSmode() is unavailable while offline";
+    }
+
+    status.runtime.online = true;
+    status.runtime.cycleTimeUs = cycleTimeUs;
+    status.runtime.cycleMinTimeUs = cycleMinTimeUs;
+    status.runtime.cycleSizeBytes = getCycleSize();
+    status.runtime.cyclePackets = getCyclePackets();
+    status.runtime.frameMaxBytes = getFrameMax();
+    status.runtime.frameNoneBaseMinBytes = getNoneBaseMin();
+    status.runtime.transferMode = selectedTransfer;
+    status.runtime.msModeEffective = msEffective;
+    status.runtime.latencyUs = getLatency().getMicroSeconds();
+    m_statusStore.replace(status);
+}
+
+void DirettaSync::markStatusError(const char* key, const std::string& reason) {
+    DirettaStatusSnapshot status = m_statusStore.snapshot();
+    if (status.parameters.empty()) {
+        status = makeStartupStatus(m_config);
+    }
+    ParameterStatus& parameter = status.parameters[key];
+    parameter.effective = "unavailable";
+    parameter.state = ParameterState::ERROR;
+    parameter.reason = reason;
+    status.runtime.online = false;
+    status.runtime.msModeEffective = "unavailable";
+    m_statusStore.replace(status);
 }
 
 bool DirettaSync::openSyncConnection() {
@@ -238,6 +835,8 @@ bool DirettaSync::openSyncConnection() {
         logSinkCapabilities();
     }
 
+    refreshStatusSnapshot(false, "SDK open; target is offline");
+
     return true;
 }
 
@@ -261,8 +860,10 @@ bool DirettaSync::discoverTarget(std::atomic<bool>* stopSignal) {
         DIRETTA::Find::Setting findSettings;
         findSettings.Loopback = false;
         findSettings.ProductID = 0;
-        findSettings.Name = "DirettaRenderer";
-        findSettings.MyID = 0x44525400;
+#if DIRETTA_SDK_RELEASE_NO != 160
+        findSettings.Name = m_config.rendererName;
+#endif
+        findSettings.MyID = 0;
 
         DIRETTA::Find find(findSettings);
         if (!find.open()) {
@@ -288,6 +889,7 @@ bool DirettaSync::discoverTarget(std::atomic<bool>* stopSignal) {
                 m_targetAddress = it->first;
                 m_targetName = it->second.targetName;
                 m_targetOutput = it->second.outputName;
+                m_targetProductId = it->second.productID;
                 DIRETTA_LOG("Selected: " << it->second.targetName);
             } else if (m_targetIndex > 0 && m_targetIndex < static_cast<int>(results.size())) {
                 auto it = results.begin();
@@ -295,12 +897,14 @@ bool DirettaSync::discoverTarget(std::atomic<bool>* stopSignal) {
                 m_targetAddress = it->first;
                 m_targetName = it->second.targetName;
                 m_targetOutput = it->second.outputName;
+                m_targetProductId = it->second.productID;
                 DIRETTA_LOG("Selected target #" << (m_targetIndex + 1));
             } else {
                 auto it = results.begin();
                 m_targetAddress = it->first;
                 m_targetName = it->second.targetName;
                 m_targetOutput = it->second.outputName;
+                m_targetProductId = it->second.productID;
                 DIRETTA_LOG("Selected first target: " << it->second.targetName);
             }
             return true;
@@ -400,8 +1004,10 @@ bool DirettaSync::rediscoverSelectedTarget() {
     DIRETTA::Find::Setting findSettings;
     findSettings.Loopback = false;
     findSettings.ProductID = 0;
-    findSettings.Name = "DirettaRenderer";
-    findSettings.MyID = 0x44525400;
+#if DIRETTA_SDK_RELEASE_NO != 160
+    findSettings.Name = m_config.rendererName;
+#endif
+    findSettings.MyID = 0;
 
     DIRETTA::Find find(findSettings);
     if (!find.open()) {
@@ -423,6 +1029,7 @@ bool DirettaSync::rediscoverSelectedTarget() {
             m_targetAddress = entry.first;
             m_targetName = info.targetName;
             m_targetOutput = info.outputName;
+            m_targetProductId = info.productID;
             m_targetIndex = index;
             DIRETTA_LOG("Rediscovered selected target at index " << (index + 1));
             return true;
@@ -535,11 +1142,7 @@ void DirettaSync::logSinkCapabilities() {
     std::cout << "[DirettaSync]   DSD LSB: " << (info.checkSinkSupportDSDlsb() ? "YES" : "NO") << std::endl;
     std::cout << "[DirettaSync]   DSD MSB: " << (info.checkSinkSupportDSDmsb() ? "YES" : "NO") << std::endl;
 
-    // SDK 148: Log supported multi-stream modes
-    // supportMSmode is a bitmask: bit0=MS1, bit1=MS2, bit2=MS3
-    // This field is populated by the SDK after the first connection completes,
-    // so it reads 0 on the very first track.
-    uint16_t msmode = info.supportMSmode;
+    uint16_t msmode = sdkSupportedMsModes(info);
     if (msmode != 0) {
         std::cout << "[DirettaSync]   MS modes supported: "
                   << ((msmode & 0x01) ? "MS1 " : "")
@@ -646,10 +1249,9 @@ bool DirettaSync::open(const AudioFormat& format) {
             m_playing = true;
             m_paused = false;
 
-            // Log MS mode on quick resume — supportMSmode is populated after first session
             if (g_logLevel >= LogLevel::DEBUG) {
                 const auto& info = getSinkInfo();
-                uint16_t msmode = info.supportMSmode;
+                uint16_t msmode = sdkSupportedMsModes(info);
                 if (msmode != 0) {
                     const char* activeMode = "NONE";
                     if (msmode & 0x04) activeMode = "MS3";
@@ -699,11 +1301,8 @@ bool DirettaSync::open(const AudioFormat& format) {
                 stop();
                 disconnect(true);
 
-                // CRITICAL: Stop worker thread BEFORE closing SDK to prevent use-after-free
-                joinWorkerWithTimeout(1000);
-
-                // Now safe to close SDK - worker thread is stopped
-                DIRETTA::Sync::close();
+                // disconnect(true) joins the SDK-owned sender before closing.
+                closeSdkForClose();
 
                 m_open = false;
                 m_playing = false;
@@ -747,11 +1346,8 @@ bool DirettaSync::open(const AudioFormat& format) {
                 stop();
                 disconnect(true);
 
-                // CRITICAL: Stop worker thread BEFORE closing SDK to prevent use-after-free
-                joinWorkerWithTimeout(1000);
-
-                // Now safe to close SDK - worker thread is stopped
-                DIRETTA::Sync::close();
+                // disconnect(true) joins the SDK-owned sender before closing.
+                closeSdkForClose();
 
                 m_open = false;
                 m_playing = false;
@@ -803,11 +1399,9 @@ bool DirettaSync::open(const AudioFormat& format) {
             return false;
         }
 
-        // Log MS mode after reopen — supportMSmode may now be populated
-        // (not available at first open, becomes available after first connection)
         if (g_logLevel >= LogLevel::DEBUG && m_hasPreviousFormat) {
             const auto& info = getSinkInfo();
-            uint16_t msmode = info.supportMSmode;
+            uint16_t msmode = sdkSupportedMsModes(info);
             if (msmode != 0) {
                 const char* activeMode = "NONE";
                 if (msmode & 0x04) activeMode = "MS3";
@@ -853,7 +1447,14 @@ bool DirettaSync::open(const AudioFormat& format) {
         }
     } catch (const std::exception& e) {
         std::cerr << "[DirettaSync] Sink configuration failed: " << e.what() << std::endl;
+        if (!isExpectedSinkConfigurationError(e.what())) {
+            m_diagnostics.recordSdkError();
+        }
+        markStatusError("PCM_OUTPUT_MODE", e.what());
         return false;
+    } catch (...) {
+        m_diagnostics.recordSdkError();
+        throw;
     }
 
     unsigned int cycleTimeUs = calculateCycleTime(effectiveSampleRate, effectiveChannels, bitsPerSample);
@@ -873,25 +1474,47 @@ bool DirettaSync::open(const AudioFormat& format) {
             DIRETTA_LOG("setSink retry #" << attempt);
             std::this_thread::sleep_for(std::chrono::milliseconds(retryDelayMs));
         }
-        sinkSet = setSink(m_targetAddress, cycleTime, false, m_effectiveMTU);
+        try {
+            sinkSet = setSink(m_targetAddress, cycleTime, false, m_effectiveMTU);
+        } catch (...) {
+            m_diagnostics.recordSdkError();
+            throw;
+        }
+        if (!sinkSet) {
+            m_diagnostics.recordSdkError();
+        }
     }
 
     if (!sinkSet) {
         std::cerr << "[DirettaSync] Failed to set sink after " << maxAttempts << " attempts" << std::endl;
+        markStatusError("MTU", "SDK setSink() rejected the effective MTU");
         return false;
     }
 
-    // SDK 148: Query format support after setSink to initialize internal structures
+    refreshStatusSnapshot(false, "sink configured; awaiting online readback");
+
+    // SDK 149: Query format support after setSink to initialize internal structures
     // This may be required for stream objects to be properly allocated
     if (needFullConnect) {
         inquirySupportFormat(m_targetAddress);
     }
 
-    applyTransferMode(m_config.transferMode, cycleTime);
+    if (!applyTransferMode(m_config.transferMode, cycleTime)) {
+        std::cerr << "[DirettaSync] Failed to apply requested transfer profile" << std::endl;
+        return false;
+    }
 
     // Connect sequence - only needed after disconnect
     if (needFullConnect) {
-        if (!connectPrepare()) {
+        bool prepared = false;
+        try {
+            prepared = connectPrepare();
+        } catch (...) {
+            m_diagnostics.recordSdkError();
+            throw;
+        }
+        if (!prepared) {
+            m_diagnostics.recordSdkError();
             std::cerr << "[DirettaSync] connectPrepare failed" << std::endl;
             return false;
         }
@@ -902,7 +1525,15 @@ bool DirettaSync::open(const AudioFormat& format) {
                 DIRETTA_LOG("connect retry #" << attempt);
                 std::this_thread::sleep_for(std::chrono::milliseconds(DirettaRetry::CONNECT_DELAY_MS));
             }
-            connected = connect(0);
+            try {
+                connected = connectSdk();
+            } catch (...) {
+                m_diagnostics.recordSdkError();
+                throw;
+            }
+            if (!connected) {
+                m_diagnostics.recordSdkError();
+            }
         }
 
         if (!connected) {
@@ -910,11 +1541,21 @@ bool DirettaSync::open(const AudioFormat& format) {
             return false;
         }
 
-        if (!connectWait()) {
+#if DIRETTA_SDK_RELEASE_NO != 160
+        bool waited = false;
+        try {
+            waited = connectWait();
+        } catch (...) {
+            m_diagnostics.recordSdkError();
+            throw;
+        }
+        if (!waited) {
+            m_diagnostics.recordSdkError();
             std::cerr << "[DirettaSync] connectWait failed" << std::endl;
             disconnect();
             return false;
         }
+#endif
     } else {
         DIRETTA_LOG("Skipping connect sequence (still connected)");
     }
@@ -928,9 +1569,16 @@ bool DirettaSync::open(const AudioFormat& format) {
 
     if (!waitForOnline(m_config.onlineWaitMs)) {
         std::cerr << "[DirettaSync] ERROR: Target did not come online within timeout" << std::endl;
+        m_diagnostics.recordSdkError();
         resetFailedConnection("online timeout");
         return false;
     }
+
+    // Read the SDK's current work mode and MS mode only after the target is
+    // online.  SDK149.8 documents that is_MSmode() returns MSMODE_NONE while
+    // offline, which is not a valid effective readback for that state.
+    captureSdkReadback(true);
+    refreshStatusSnapshot(true, "SDK readback captured");
 
     m_postOnlineDelayDone = false;
     m_stabilizationCount = 0;
@@ -948,14 +1596,14 @@ bool DirettaSync::open(const AudioFormat& format) {
     return true;
 }
 
-void DirettaSync::close() {
+bool DirettaSync::close() {
     std::lock_guard<std::recursive_mutex> lifecycleLock(m_lifecycleMutex);
 
     std::cout << "[DirettaSync] Close()" << std::endl;
 
     if (!m_open) {
         DIRETTA_LOG("Not open");
-        return;
+        return true;
     }
 
     // Signal any running open() to abort
@@ -981,32 +1629,32 @@ void DirettaSync::close() {
 
     m_stopRequested = true;
 
-    stop();
-    disconnect(true);  // Wait for proper disconnection before returning
-
-    // SDK 148: Close SDK completely to allow clean reopen on next track
-    DIRETTA::Sync::close();
+    stopSdkForClose();
+    // The SDK now owns the actual thread handle, entry and terminal-state tail.
+    // Its wait=true path joins that sender; never mix in an application join.
+    disconnectSdkForClose(true);
+    markSdkReadbackOffline();
+    closeSdkForClose();
     m_sdkOpen = false;
 
     // Brief delay for target to process disconnect (like reopenForFormatChange)
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
-    // Stop worker thread
-    joinWorkerWithTimeout(1000);
-
     m_open = false;
     m_playing = false;
     m_paused = false;
     m_rebuffering.store(false, std::memory_order_relaxed);
+    refreshStatusSnapshot(false, "disconnected");
 
     // Reset cached consumer generation to force reload on next getNewStream()
     m_cachedConsumerGen = UINT32_MAX;
 
     m_openAbortRequested.store(false, std::memory_order_release);
     DIRETTA_LOG("Close() done (SDK closed)");
+    return true;
 }
 
-void DirettaSync::release() {
+bool DirettaSync::release() {
     std::lock_guard<std::recursive_mutex> lifecycleLock(m_lifecycleMutex);
 
     std::cout << "[DirettaSync] Release() - fully releasing target" << std::endl;
@@ -1016,23 +1664,20 @@ void DirettaSync::release() {
     // the daemon does not retain a stale connection until process restart.
     if ((m_open || m_sdkOpen) && !is_online()) {
         resetFailedConnection("release while target offline");
-        return;
+        return true;
     }
 
     // First do a normal close if still open
     if (m_open) {
-        close();
+        if (!close()) return false;
     }
 
     // Now fully close the SDK connection so target is released
     if (m_sdkOpen) {
         DIRETTA_LOG("Closing SDK connection...");
 
-        // Shutdown worker thread
-        joinWorkerWithTimeout(1000);
-
         // Close SDK-level connection
-        DIRETTA::Sync::close();
+        closeSdkForClose();
         m_sdkOpen = false;
 
         // Brief delay to ensure target processes the disconnect
@@ -1046,6 +1691,7 @@ void DirettaSync::release() {
 
     // v2.0.1 FIX: Reset cached consumer generation to force reload on next getNewStream()
     m_cachedConsumerGen = UINT32_MAX;
+    return true;
 }
 
 void DirettaSync::resetDisconnected() {
@@ -1075,11 +1721,13 @@ bool DirettaSync::reconnectSelectedTarget() {
     }
 
     m_isFirstConnect = true;
+    m_diagnostics.recordReconnect();
     return true;
 }
 
 void DirettaSync::resetFailedConnection(const char* reason) {
     DIRETTA_LOG("Resetting failed connection: " << reason);
+    markSdkReadbackOffline();
 
     m_openAbortRequested.store(true, std::memory_order_release);
     m_transitionWakeup.store(true, std::memory_order_release);
@@ -1088,14 +1736,21 @@ void DirettaSync::resetFailedConnection(const char* reason) {
     m_draining.store(false, std::memory_order_release);
 
     if (m_sdkOpen) {
-        // Do not wait for an acknowledgement from a target that is known to be
-        // offline. Closing the SDK first also unblocks syncWorker() on SDK 148.
-        stop();
-        disconnect(false);
-        DIRETTA::Sync::close();
+        stopSdkForClose();
+        disconnectSdkForClose(DIRETTA_SDK_RELEASE_NO == 160);
+#if DIRETTA_SDK_RELEASE_NO == 160
+        m_joinSdkSenderOnly = true;
+        try {
+            connectSdk();
+        } catch (...) {
+            m_joinSdkSenderOnly = false;
+            throw;
+        }
+        m_joinSdkSenderOnly = false;
+#endif
+        closeSdkForClose();
         m_sdkOpen = false;
     }
-    joinWorkerWithTimeout(1000);
 
     {
         std::lock_guard<std::mutex> configLock(m_configMutex);
@@ -1115,20 +1770,19 @@ void DirettaSync::resetFailedConnection(const char* reason) {
     m_cachedConsumerGen = UINT32_MAX;
     m_openAbortRequested.store(false, std::memory_order_release);
     m_transitionWakeup.store(false, std::memory_order_release);
+    refreshStatusSnapshot(false, reason);
     DIRETTA_LOG("Failed connection reset complete");
 }
 
 bool DirettaSync::reopenForFormatChange() {
     DIRETTA_LOG("reopenForFormatChange: stopping...");
 
-    stop();
-    disconnect(true);
+    stopSdkForClose();
+    disconnectSdkForClose(true);
+    markSdkReadbackOffline();
 
-    // CRITICAL: Stop worker thread BEFORE closing SDK to prevent use-after-free
-    joinWorkerWithTimeout(1000);
-
-    // Now safe to close SDK - worker thread is stopped
-    DIRETTA::Sync::close();
+    // SDK disconnect/close share ownership of the SDK-managed sender.
+    closeSdkForClose();
 
     // G1: Use interruptible wait for responsive shutdown
     DIRETTA_LOG("Waiting " << m_config.formatSwitchDelayMs << "ms...");
@@ -1150,7 +1804,7 @@ bool DirettaSync::reopenForFormatChange() {
     // NOTE: Do NOT call setSink() or inquirySupportFormat() here!
     // The caller will handle all configuration with the proper cycleTime
     // calculated from the new format. Calling setSink() twice with different
-    // parameters corrupts SDK 148's internal stream state.
+    // parameters corrupts SDK 149's internal stream state.
 
     DIRETTA_LOG("reopenForFormatChange complete (SDK reopened, awaiting caller config)");
     return true;
@@ -1609,7 +2263,7 @@ void DirettaSync::stopPlayback(bool immediate) {
     m_openAbortRequested.store(false, std::memory_order_release);
 
     // Log accumulated underruns at session end
-    uint32_t underruns = m_underrunCount.exchange(0, std::memory_order_relaxed);
+    uint32_t underruns = m_sessionUnderrunCount.exchange(0, std::memory_order_relaxed);
     if (underruns > 0) {
         std::cerr << "[DirettaSync] Session had " << underruns << " underrun(s)" << std::endl;
     }
@@ -1681,7 +2335,7 @@ void DirettaSync::sendPreTransitionSilence() {
 size_t DirettaSync::sendAudio(const uint8_t* data, size_t numSamples) {
     if (m_draining.load(std::memory_order_acquire)) return 0;
     if (m_stopRequested.load(std::memory_order_acquire)) return 0;
-    if (!is_online()) return 0;
+    if (!isOnlineForDiagnostics()) return 0;
 
     RingAccessGuard ringGuard(m_ringUsers, m_reconfiguring);
     if (!ringGuard.active()) return 0;
@@ -1769,6 +2423,8 @@ size_t DirettaSync::sendAudio(const uint8_t* data, size_t numSamples) {
 
     // Check prefill completion
     if (written > 0) {
+        m_diagnostics.recordPush(static_cast<uint64_t>(written));
+
         if (pack24bit && m_lastS24EffectiveLogGen != gen) {
             DIRETTA_LOG("S24 hint="
                         << DirettaRingBuffer::s24PackModeName(m_ringBuffer.getS24Hint())
@@ -1806,6 +2462,63 @@ float DirettaSync::getBufferLevel() const {
     return static_cast<float>(m_ringBuffer.getAvailable()) / static_cast<float>(size);
 }
 
+bool DirettaSync::isOnlineForDiagnostics() const {
+#ifdef DIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS
+    const int testOnline = m_diagnosticsTestOnline.load(std::memory_order_acquire);
+    if (testOnline >= 0) {
+        return testOnline != 0;
+    }
+#endif
+
+    // Keep the diagnostics wrapper equivalent to the existing SDK admission
+    // check; wiring diagnostics must not change sendAudio admission semantics.
+    return const_cast<DirettaSync*>(this)->is_online();
+}
+
+DiagnosticCounters DirettaSync::diagnosticCounters() const {
+    DiagnosticCounters result = m_diagnostics.snapshot();
+
+    // The diagnostics object survives disable/close for the daemon lifetime.
+    // Once the sync object is disabled, do not query SDK runtime state: the
+    // monotonic counters remain visible, while the composed runtime fields
+    // represent an offline target.
+    if (!m_enabled.load(std::memory_order_acquire)) {
+        result.online = false;
+        result.latencyUs = 0;
+        result.bufferLevelPermille = 0;
+        return result;
+    }
+
+    const bool online = isOnlineForDiagnostics();
+    result.online = online;
+
+#ifdef DIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS
+    const int testOnline = m_diagnosticsTestOnline.load(std::memory_order_acquire);
+    if (online && testOnline >= 0) {
+        result.latencyUs = m_diagnosticsTestLatencyUs.load(std::memory_order_relaxed);
+    } else if (online) {
+        result.latencyUs = const_cast<DirettaSync*>(this)->getLatency().getMicroSeconds();
+    } else {
+        result.latencyUs = 0;
+    }
+#else
+    result.latencyUs = online
+        ? const_cast<DirettaSync*>(this)->getLatency().getMicroSeconds()
+        : 0;
+#endif
+
+    const float bufferLevel = getBufferLevel();
+    if (!std::isfinite(bufferLevel) || bufferLevel <= 0.0f) {
+        result.bufferLevelPermille = 0;
+    } else if (bufferLevel >= 1.0f) {
+        result.bufferLevelPermille = 1000;
+    } else {
+        result.bufferLevelPermille = static_cast<uint32_t>(bufferLevel * 1000.0f);
+    }
+
+    return result;
+}
+
 void DirettaSync::dumpStats() const {
     std::cout << "\n════════════════════════════════════════" << std::endl;
     std::cout << "[DirettaSync] Runtime Statistics" << std::endl;
@@ -1838,7 +2551,7 @@ void DirettaSync::dumpStats() const {
     // Counters
     std::cout << "  Streams:     " << m_streamCount.load(std::memory_order_relaxed) << std::endl;
     std::cout << "  Pushes:      " << m_pushCount.load(std::memory_order_relaxed) << std::endl;
-    std::cout << "  Underruns:   " << m_underrunCount.load(std::memory_order_relaxed) << std::endl;
+    std::cout << "  Underruns:   " << m_sessionUnderrunCount.load(std::memory_order_relaxed) << std::endl;
 
     std::cout << "════════════════════════════════════════\n" << std::endl;
 }
@@ -1848,8 +2561,10 @@ void DirettaSync::dumpStats() const {
 //=============================================================================
 
 bool DirettaSync::getNewStream(diretta_stream& baseStream) {
-    // SDK 148 API: Application-managed buffer
-    // SDK 148 changed from getNewStream(Stream&) to getNewStream(diretta_stream&)
+    StreamCallbackDiagnosticsGuard callbackDiagnostics(m_diagnostics);
+
+    // SDK 149 API (application-managed buffer; introduced in SDK 148)
+    // changed from getNewStream(Stream&) to getNewStream(diretta_stream&)
     // The application must manage memory: allocate buffer, assign to Data.P and Size
     // (Confirmed by Yu Harada: memory management is application's responsibility)
 
@@ -1886,7 +2601,7 @@ bool DirettaSync::getNewStream(diretta_stream& baseStream) {
         m_framesPerBufferAccumulator.store(acc, std::memory_order_relaxed);
     }
 
-    // SDK 148 WORKAROUND: Use our own buffer instead of Stream::resize()
+    // SDK 149 requirement: Use our own buffer instead of Stream::resize()
     // Resize our persistent buffer if needed
     if (m_streamData.size() != static_cast<size_t>(currentBytesPerBuffer)) {
         m_streamData.resize(currentBytesPerBuffer);
@@ -2003,6 +2718,12 @@ bool DirettaSync::getNewStream(diretta_stream& baseStream) {
                           << fillPct << "%) " << (currentIsDsd ? "[DSD]" : "[PCM]"));
     }
 
+    const bool bufferUnderrun = avail < static_cast<size_t>(currentBytesPerBuffer);
+    if (bufferUnderrun) {
+        m_sessionUnderrunCount.fetch_add(1, std::memory_order_relaxed);
+        m_diagnostics.recordUnderrun();
+    }
+
     // Rebuffering: hold silence until buffer recovers to threshold
     // Prevents stuttering ("CD skip" effect) when small data bursts trickle in
     // during a network stall — accumulates data for a clean resumption
@@ -2021,10 +2742,10 @@ bool DirettaSync::getNewStream(diretta_stream& baseStream) {
     }
 
     // Underrun detection — enter rebuffering mode for clean silence
-    if (avail < static_cast<size_t>(currentBytesPerBuffer)) {
-        m_underrunCount.fetch_add(1, std::memory_order_relaxed);
+    if (bufferUnderrun) {
         if (!m_rebuffering.load(std::memory_order_relaxed)) {
             m_rebuffering.store(true, std::memory_order_release);
+            m_diagnostics.recordRebufferEntry();
             LOG_WARN("[DirettaSync] Buffer underrun — entering rebuffering mode (avail=" << avail << ")");
         }
         std::memset(dest, currentSilenceByte, currentBytesPerBuffer);
@@ -2048,48 +2769,9 @@ bool DirettaSync::getNewStream(diretta_stream& baseStream) {
 }
 
 bool DirettaSync::startSyncWorker() {
-    std::lock_guard<std::mutex> lock(m_workerMutex);
-
-    DIRETTA_LOG("startSyncWorker (running=" << m_running.load() << ")");
-
-    if (m_running.load() && m_workerThread.joinable()) {
-        DIRETTA_LOG("Worker already running");
-        return true;
-    }
-
-    if (m_workerThread.joinable()) {
-        joinWorkerWithTimeout(1000);
-    }
-
-    m_running = true;
+    if (m_joinSdkSenderOnly) return false;
     m_stopRequested = false;
-
-    m_workerThread = std::thread([this]() {
-        // F1: Elevate worker thread priority for reduced jitter
-        // SCHED_FIFO priority 50 (mid-range real-time) - requires root/CAP_SYS_NICE
-        setRealtimePriority(g_rtPriority);
-
-        if (m_config.cpuAudio >= 0) {
-            cpu_set_t cpuset;
-            CPU_ZERO(&cpuset);
-            CPU_SET(m_config.cpuAudio, &cpuset);
-            if (pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &cpuset) == 0) {
-                std::cout << "[DirettaSync] Worker thread pinned to CPU core "
-                          << m_config.cpuAudio << std::endl;
-            } else {
-                std::cerr << "[DirettaSync] WARNING: Failed to pin worker to core "
-                          << m_config.cpuAudio << std::endl;
-            }
-        }
-
-        while (m_running.load(std::memory_order_acquire)) {
-            if (!syncWorker()) {
-                std::this_thread::sleep_for(std::chrono::microseconds(100));
-            }
-        }
-    });
-
-    return true;
+    return startSdkWorker();
 }
 
 //=============================================================================
@@ -2107,33 +2789,45 @@ void DirettaSync::endReconfigure() {
     m_reconfiguring.store(false, std::memory_order_release);
 }
 
-void DirettaSync::shutdownWorker() {
-    m_stopRequested = true;
-    joinWorkerWithTimeout(1000);
+void DirettaSync::stopSdkForClose() {
+#ifdef DIRETTA_SYNC_LIFECYCLE_TEST_SEAMS
+    if (m_testStopSdk) { m_testStopSdk(); return; }
+#endif
+    stop();
 }
 
-bool DirettaSync::joinWorkerWithTimeout(int timeoutMs) {
-    m_running = false;
+void DirettaSync::disconnectSdkForClose(bool wait) {
+#ifdef DIRETTA_SYNC_LIFECYCLE_TEST_SEAMS
+    if (m_testDisconnectSdk) { m_testDisconnectSdk(wait); return; }
+#endif
+    disconnect(wait);
+}
 
-    // Wait for worker to exit syncWorker() with timeout
-    int waitCount = 0;
-    int maxWaits = timeoutMs / 10;
-    while (m_workerActive.load(std::memory_order_acquire) && waitCount < maxWaits) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        waitCount++;
-    }
+void DirettaSync::closeSdkForClose() {
+#ifdef DIRETTA_SYNC_LIFECYCLE_TEST_SEAMS
+    if (m_testCloseSdk) m_testCloseSdk();
+    else
+#endif
+    DIRETTA::Sync::close();
+    m_sdkOpen = false;
+    m_open = false;
+    m_playing = false;
+    m_paused = false;
+}
 
-    if (m_workerActive.load(std::memory_order_acquire)) {
-        std::cerr << "[DirettaSync] WARNING: Worker thread did not exit within "
-                  << timeoutMs << "ms" << std::endl;
-    }
+bool DirettaSync::connectSdk() {
+#ifdef DIRETTA_SYNC_LIFECYCLE_TEST_SEAMS
+    if (m_testConnectSdk) return m_testConnectSdk(-1);
+#endif
+    // SDK149 connect(nonnegative) overwrites cpuMain. Keep the configured CPU.
+    return connect(-1);
+}
 
-    std::lock_guard<std::mutex> lock(m_workerMutex);
-    if (m_workerThread.joinable()) {
-        m_workerThread.join();
-    }
-
-    return !m_workerActive.load(std::memory_order_acquire);
+bool DirettaSync::startSdkWorker() {
+#ifdef DIRETTA_SYNC_LIFECYCLE_TEST_SEAMS
+    if (m_testStartSdkWorker) return m_testStartSdkWorker();
+#endif
+    return DIRETTA::Sync::startSyncWorker();
 }
 
 void DirettaSync::requestShutdownSilence(int buffers) {
@@ -2170,81 +2864,72 @@ bool DirettaSync::waitForOnline(unsigned int timeoutMs) {
     return true;
 }
 
-void DirettaSync::applyTransferMode(DirettaTransferMode mode, ACQUA::Clock cycleTime) {
-    // Resolve AUTO mode
-    DirettaTransferMode effectiveMode = mode;
-    if (mode == DirettaTransferMode::AUTO) {
-        if (m_isLowBitrate.load(std::memory_order_acquire) ||
-            m_isDsdMode.load(std::memory_order_acquire)) {
-            effectiveMode = DirettaTransferMode::VAR_AUTO;
-        } else {
-            effectiveMode = DirettaTransferMode::VAR_MAX;
+bool DirettaSync::applyTransferMode(TransferMode mode, ACQUA::Clock cycleTime) {
+    const unsigned int cycleUs = static_cast<unsigned int>(cycleTime.getMicroSeconds());
+    const bool lowBitrate = m_isLowBitrate.load(std::memory_order_acquire);
+    const bool dsd = m_isDsdMode.load(std::memory_order_acquire);
+    const unsigned int minCycleUs = m_config.cycleMinTimeUs;
+    const int fragments = m_config.transferFragmentCount;
+
+    TransferProfileApplyResult result;
+    if (m_config.targetProfileLimitTimeUs > 0) {
+        DIRETTA::ProfileMaker profileMaker = getProfileMaker(
+            ACQUA::Clock::MicroSeconds(m_config.targetProfileLimitTimeUs));
+        TargetProfileBackend backend(profileMaker);
+        try {
+            result = applyTransferProfile(backend, mode, lowBitrate, dsd,
+                                          minCycleUs, cycleUs, fragments);
+        } catch (...) {
+            m_diagnostics.recordSdkError();
+            throw;
         }
-    }
-
-    // TargetProfile path: use ProfileMaker for target-adaptive profile
-    if (m_config.targetProfileLimitTime > 0) {
-        ACQUA::Clock limitCycle = ACQUA::Clock::MicroSeconds(m_config.targetProfileLimitTime);
-        auto pm = getProfileMaker(limitCycle);
-
-        switch (effectiveMode) {
-            case DirettaTransferMode::FIX_AUTO:
-                DIRETTA_LOG("Using TargetProfile FixAuto (limit=" << m_config.targetProfileLimitTime << "us)");
-                pm.configTransferFixAuto(cycleTime);
-                break;
-            case DirettaTransferMode::RANDOM: {
-                ACQUA::Clock minCycle = (m_config.cycleMinTime > 0)
-                    ? ACQUA::Clock::MicroSeconds(m_config.cycleMinTime)
-                    : ACQUA::Clock::MicroSeconds(333);
-                DIRETTA_LOG("Using TargetProfile Random (limit=" << m_config.targetProfileLimitTime
-                            << "us, min=" << m_config.cycleMinTime << "us)");
-                pm.configTransferRandom(minCycle, cycleTime, 1);
-                break;
+        if (!result.ok) {
+            if (isSdkTransferProfileRejection(result.error)) {
+                m_diagnostics.recordSdkError();
             }
-            case DirettaTransferMode::VAR_MAX:
-                DIRETTA_LOG("Using TargetProfile VarMax (limit=" << m_config.targetProfileLimitTime << "us)");
-                pm.configTransferSizeMax();
-                break;
-            case DirettaTransferMode::VAR_AUTO:
-            default:
-                DIRETTA_LOG("Using TargetProfile VarAuto (limit=" << m_config.targetProfileLimitTime << "us)");
-                pm.configTransferVarAuto(cycleTime);
-                break;
+            DIRETTA_LOG("TargetProfile transfer selection failed: " << result.error);
+            markStatusError("TRANSFER_MODE", result.error);
+            return false;
         }
-
-        setConfigTransfer(static_cast<DIRETTA::Profile>(pm));
-        return;
+        setConfigTransfer(static_cast<DIRETTA::Profile>(profileMaker));
+    } else {
+        SelfProfileBackend backend(*this);
+        try {
+            result = applyTransferProfile(backend, mode, lowBitrate, dsd,
+                                          minCycleUs, cycleUs, fragments);
+        } catch (...) {
+            m_diagnostics.recordSdkError();
+            throw;
+        }
+        if (!result.ok) {
+            if (isSdkTransferProfileRejection(result.error)) {
+                m_diagnostics.recordSdkError();
+            }
+            DIRETTA_LOG("SelfProfile transfer selection failed: " << result.error);
+            markStatusError("TRANSFER_MODE", result.error);
+            return false;
+        }
     }
 
-    // SelfProfile path: direct Sync calls (no target adaptation)
-    switch (effectiveMode) {
-        case DirettaTransferMode::FIX_AUTO:
-            DIRETTA_LOG("Using FixAuto");
-            configTransferFixAuto(cycleTime);
-            break;
-        case DirettaTransferMode::VAR_AUTO:
-            DIRETTA_LOG("Using VarAuto");
-            configTransferVarAuto(cycleTime);
-            break;
-        case DirettaTransferMode::RANDOM: {
-            ACQUA::Clock minCycle = (m_config.cycleMinTime > 0)
-                ? ACQUA::Clock::MicroSeconds(m_config.cycleMinTime)
-                : ACQUA::Clock::MicroSeconds(333);
-            DIRETTA_LOG("Using Random (min=" << m_config.cycleMinTime << "us, max=" << cycleTime.getMicroSeconds() << "us)");
-            configTransferRandom(minCycle, cycleTime, 1);
-            break;
-        }
-        case DirettaTransferMode::VAR_MAX:
-        default:
-            DIRETTA_LOG("Using VarMax");
-            configTransferVarMax(cycleTime);
-            break;
-    }
+    m_effectiveTransferMode.store(static_cast<int>(result.effectiveMode),
+                                  std::memory_order_release);
+    DIRETTA_LOG("Transfer profile requested=" << transferModeName(mode)
+                << " effective=" << transferModeName(result.effectiveMode)
+                << " cycle=" << cycleUs << "us fragments=" << fragments);
+    refreshStatusSnapshot(false, "transfer profile applied; awaiting online readback");
+    return true;
 }
 
 unsigned int DirettaSync::calculateCycleTime(uint32_t sampleRate, int channels, int bitsPerSample) {
     if (!m_config.cycleTimeAuto || !m_calculator) {
-        return m_config.cycleTime;
+        return m_config.cycleTimeUs;
     }
     return m_calculator->calculate(sampleRate, channels, bitsPerSample);
+}
+
+
+DirettaStatusSnapshot DirettaSync::getStatusSnapshot() const {
+    auto snapshot = m_statusStore.snapshot();
+    addDedicatedNicStatus(snapshot);
+    return snapshot;
 }

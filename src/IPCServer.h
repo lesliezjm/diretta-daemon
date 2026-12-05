@@ -10,6 +10,11 @@
 #ifndef IPC_SERVER_H
 #define IPC_SERVER_H
 
+#include "DirettaStatus.h"
+#include "DirettaDeviceSettings.h"
+#include "DirettaDiagnostics.h"
+#include "DirettaDiagnosticSession.h"
+
 #include <string>
 #include <vector>
 #include <functional>
@@ -19,6 +24,7 @@
 #include <unordered_map>
 #include <memory>
 #include <cstdint>
+#include "MemoryPlaybackOptions.h"
 
 class IPCServer {
 public:
@@ -33,10 +39,18 @@ public:
     using PlayNowCallback = std::function<bool(const std::string& path, const std::string& metadata)>;
     using ResumeCallback = std::function<bool()>;
     using PauseCallback = std::function<void()>;
-    using StopCallback = std::function<void()>;
+    using StopCallback = std::function<bool()>;
     using SeekCallback = std::function<bool(double seconds)>;
     using ShutdownCallback = std::function<void()>;
     using SelectTargetCallback = std::function<bool(int targetIndex)>;
+    using ReadDeviceSettingsCallback =
+        std::function<DeviceSettingsReadResult(DeviceSettingScope scope, bool defaults)>;
+    using ApplyDeviceSettingsCallback = std::function<DeviceSettingsApplyResult(
+        DeviceSettingScope scope, const std::string& baselineHash,
+        const std::vector<DeviceSettingChange>& changes)>;
+    using DiagnosticStartCallback =
+        std::function<DiagnosticSessionResult(const DiagnosticFormat& format)>;
+    using DiagnosticStopCallback = std::function<DiagnosticSessionResult()>;
 
     struct TargetInfo {
         int index;
@@ -52,7 +66,14 @@ public:
 
     using DiscoverTargetsCallback = std::function<std::vector<TargetInfo>()>;
 
+    struct BufferedCommandResult {
+        bool ok;
+        uint64_t generation = 0;
+    };
+
     struct Callbacks {
+        std::function<std::optional<BufferedCommandResult>(const std::string&, const std::string&, const std::string&,
+            const std::optional<MemoryPlaybackOptions>&)> onBufferedCommand;
         PlayCallback onPlay;
         SetUriCallback onSetUri;
         QueueNextCallback onQueueNext;
@@ -65,6 +86,10 @@ public:
         ShutdownCallback onShutdown;
         SelectTargetCallback onSelectTarget;
         DiscoverTargetsCallback onDiscoverTargets;
+        ReadDeviceSettingsCallback onReadDeviceSettings;
+        ApplyDeviceSettingsCallback onApplyDeviceSettings;
+        DiagnosticStartCallback onDiagnosticStart;
+        DiagnosticStopCallback onDiagnosticStop;
     };
 
     //=========================================================================
@@ -72,6 +97,12 @@ public:
     //=========================================================================
 
     struct StatusSnapshot {
+        int memoryPlaybackVersion = 0;
+        uint64_t generation = 0;
+        std::string endReason;
+        std::string error;
+        uint64_t memoryCacheBytes = 0;
+        uint64_t memoryCachePeakBytes = 0;
         std::string transport;  // "playing", "paused", "stopped"
         std::string path;
         double position = 0.0;
@@ -85,9 +116,13 @@ public:
         int trackNumber = 0;
         bool sinkOnline = false;
         int sinkBitDepth = 0;
+        DirettaStatusSnapshot configStatus;
+        bool hasConfigStatus = false;
     };
 
     using StatusProvider = std::function<StatusSnapshot()>;
+    using DiagnosticCountersProvider = std::function<DiagnosticCounters()>;
+    using MaintenanceProvider = std::function<bool()>;
 
     //=========================================================================
     // Lifecycle
@@ -118,12 +153,15 @@ public:
     //=========================================================================
 
     void notifyStateChange(const std::string& state);
+    void notifyBufferedState(const StatusSnapshot& status);
     void notifyTrackChange(const std::string& path, uint32_t sampleRate, uint32_t bitDepth,
-                           uint32_t channels, const std::string& format, double duration);
+                           uint32_t channels, const std::string& format, double duration, uint64_t generation = 0);
     void notifyPosition(double position, double duration);
     void notifySeekComplete(double position, bool ok);
 
     void setCallbacks(const Callbacks& callbacks);
+    void setDiagnosticCountersProvider(DiagnosticCountersProvider provider);
+    void setMaintenanceProvider(MaintenanceProvider provider);
 
 private:
     //=========================================================================
@@ -148,15 +186,24 @@ private:
     void broadcast(const std::string& json);
     void broadcastBestEffort(const std::string& json);
     void sendStatus(int fd);
+    void sendDiagnosticCounters(int fd);
+    void sendConfigSchema(int fd);
+    void sendConfigStatus(int fd);
 
     //=========================================================================
     // JSON Helpers (hand-crafted, no external dependency)
     //=========================================================================
 
     static std::string buildStatusJson(const StatusSnapshot& s);
+    static std::string buildDiagnosticCountersJson(const DiagnosticCounters& counters);
     static std::string buildOk();
     static std::string buildOkWithStatus(const StatusSnapshot& s);
     static std::string buildError(const std::string& message);
+    static std::string buildErrorWithCode(const std::string& code,
+                                          const std::string& message);
+    static std::string buildDiagnosticCommandJson(const DiagnosticSessionResult& result,
+                                                  bool active,
+                                                  const DiagnosticFormat* format = nullptr);
     static std::string buildEvent(const std::string& eventName, const std::string& fields);
     static std::string buildTargetsJson(const std::vector<TargetInfo>& targets);
 
@@ -176,6 +223,8 @@ private:
     std::thread m_thread;
 
     StatusProvider m_statusProvider;
+    DiagnosticCountersProvider m_diagnosticCountersProvider;
+    MaintenanceProvider m_maintenanceProvider;
     Callbacks m_callbacks;
 
     std::mutex m_mutex;  // Protects m_connections and m_controlFd

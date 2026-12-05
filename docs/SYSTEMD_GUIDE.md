@@ -11,8 +11,8 @@ This guide explains how to run the Diretta Host Daemon as a systemd service, all
 ## 🚀 Quick Installation
 
 ```bash
-# 1. Build the renderer
-make
+# 1. Build the renderer with the pinned SDK 160.1 production baseline
+make ARCH_NAME=x64-linux-15v3 DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_160 NOLOG=1
 
 # 2.Go to systemd folder
 cd systemd
@@ -63,6 +63,7 @@ request so discovery and playback responses can return.
 | File | Location | Purpose |
 |------|----------|---------|
 | **Binary** | `/opt/diretta-renderer/DirettaRenderer` | The renderer executable |
+| **Build info** | `/opt/diretta-renderer/DirettaRenderer.build-info` | SDK/package and binary SHA-256 provenance |
 | **Config** | `/etc/default/diretta-renderer` | Service configuration |
 | **Service** | `/etc/systemd/system/diretta-renderer.service` | Systemd unit file |
 
@@ -276,8 +277,9 @@ sudo systemctl restart diretta-renderer
 # Stop service
 sudo systemctl stop diretta-renderer
 
-# Copy new binary
+# Copy the new binary and its build provenance
 sudo cp ./bin/DirettaRenderer /opt/diretta-renderer/
+sudo cp ./bin/DirettaRenderer.build-info /opt/diretta-renderer/
 
 # Start service
 sudo systemctl start diretta-renderer

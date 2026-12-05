@@ -15,6 +15,7 @@ CC = gcc
 CXXFLAGS = -std=c++17 -Wall -Wextra -O3 -pthread
 CFLAGS = -O3 -Wall
 LDFLAGS = -O3 -pthread
+DAEMON_VERSION ?= 3.0.4
 
 # ============================================
 # Architecture Detection (unchanged from original)
@@ -153,23 +154,29 @@ $(info ════════════════════════�
 $(info )
 
 # ============================================
-# Diretta SDK Auto-Detection - SIMPLIFIED VERSION
+# Diretta SDK Auto-Detection and Release Baseline
 # ============================================
+
+# The standalone diagnostics test has no SDK or daemon dependencies. Keep its
+# host-only build usable on development machines without the SDK installed.
+DIAGNOSTICS_ONLY_TEST := $(filter bin/test_diretta_diagnostics bin/test_ipc_diagnostics bin/test_diretta_diagnostic_session,$(MAKECMDGOALS))
+ifeq ($(DIAGNOSTICS_ONLY_TEST),)
+
+DIRETTA_SDK_BASELINE_PACKAGE ?= 160
+DIRETTA_SDK_BASELINE_RELEASE ?= 160
+DIRETTA_SDK_ALLOW_NONBASELINE ?= 0
 
 ifdef DIRETTA_SDK_PATH
     SDK_PATH = $(DIRETTA_SDK_PATH)
-    SDK_VERSION = custom
     $(info ✓ Using SDK from environment: $(SDK_PATH))
 else
     # Search for DirettaHostSDK_* in common locations
-    SDK_CANDIDATES := $(shell find $(HOME) . .. /opt $(HOME)/audio /usr/local \
-        -maxdepth 1 -type d -name 'DirettaHostSDK_*' 2>/dev/null | sort -V | tail -1)
+    SDK_CANDIDATES := $(shell find $(HOME) . .. ../diretta-deps /opt $(HOME)/audio /usr/local \
+        -maxdepth 1 -type d -name 'DirettaHostSDK_$(DIRETTA_SDK_BASELINE_PACKAGE)' 2>/dev/null | head -1)
     
     ifneq ($(SDK_CANDIDATES),)
         SDK_PATH = $(SDK_CANDIDATES)
-        SDK_VERSION = $(subst DirettaHostSDK_,,$(notdir $(SDK_PATH)))
         $(info ✓ SDK auto-detected: $(SDK_PATH))
-        $(info ✓ SDK version: $(SDK_VERSION))
     else
         $(info )
         $(info ❌ Diretta SDK not found!)
@@ -197,6 +204,32 @@ endif
 # Full paths to libraries
 SDK_LIB_DIRETTA = $(SDK_PATH)/lib/$(DIRETTA_LIB_NAME)
 SDK_LIB_ACQUA   = $(SDK_PATH)/lib/$(ACQUA_LIB_NAME)
+SDK_DIR_NAME = $(notdir $(patsubst %/,%,$(SDK_PATH)))
+SDK_PACKAGE_VERSION = $(patsubst DirettaHostSDK_%,%,$(SDK_DIR_NAME))
+SDK_RELEASE_HEADER = $(SDK_PATH)/Host/Release.hpp
+
+ifeq (,$(wildcard $(SDK_RELEASE_HEADER)))
+    $(error ❌ SDK release header not found: $(SDK_RELEASE_HEADER))
+endif
+
+SDK_RELEASE = $(shell sed -n 's/.*ReleaseNo[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$(SDK_RELEASE_HEADER)" | head -1)
+ifeq (,$(SDK_RELEASE))
+    $(error ❌ Could not read DIRETTA::ReleaseNo from $(SDK_RELEASE_HEADER))
+endif
+
+ifneq ($(SDK_PACKAGE_VERSION),$(DIRETTA_SDK_BASELINE_PACKAGE))
+    ifneq ($(DIRETTA_SDK_ALLOW_NONBASELINE),1)
+        $(error ❌ SDK package $(SDK_PACKAGE_VERSION) is not the required $(DIRETTA_SDK_BASELINE_PACKAGE); set DIRETTA_SDK_PATH to DirettaHostSDK_$(DIRETTA_SDK_BASELINE_PACKAGE) or explicitly use DIRETTA_SDK_ALLOW_NONBASELINE=1 for development only)
+    endif
+    $(warning ⚠️  Non-baseline SDK package $(SDK_PACKAGE_VERSION) allowed by DIRETTA_SDK_ALLOW_NONBASELINE=1)
+endif
+
+ifneq ($(SDK_RELEASE),$(DIRETTA_SDK_BASELINE_RELEASE))
+    ifneq ($(DIRETTA_SDK_ALLOW_NONBASELINE),1)
+        $(error ❌ SDK ReleaseNo $(SDK_RELEASE) is not the required $(DIRETTA_SDK_BASELINE_RELEASE); refusing non-baseline build)
+    endif
+    $(warning ⚠️  Non-baseline SDK release $(SDK_RELEASE) allowed by DIRETTA_SDK_ALLOW_NONBASELINE=1)
+endif
 
 ifeq (,$(wildcard $(SDK_LIB_DIRETTA)))
     $(info )
@@ -234,8 +267,29 @@ ifeq (,$(wildcard $(SDK_HEADER)))
     $(error ❌ SDK headers not found at: $(SDK_PATH)/Host/)
 endif
 
+SDK_HOST_SHA256 = $(shell sha256sum "$(SDK_LIB_DIRETTA)" 2>/dev/null | awk '{print $$1}')
+ifeq (,$(SDK_HOST_SHA256))
+    $(error ❌ sha256sum could not be calculated for $(SDK_LIB_DIRETTA))
+endif
+
+ifneq (,$(wildcard $(SDK_LIB_ACQUA)))
+    SDK_ACQUA_SHA256 = $(shell sha256sum "$(SDK_LIB_ACQUA)" 2>/dev/null | awk '{print $$1}')
+else
+    SDK_ACQUA_SHA256 = unavailable
+endif
+
+SDK_NOLOG = $(if $(NOLOG),1,0)
+CXXFLAGS += -DDIRETTA_SDK_PACKAGE_VERSION=\"$(SDK_PACKAGE_VERSION)\"
+CXXFLAGS += -DDIRETTA_SDK_RELEASE_NO=$(SDK_RELEASE)
+CXXFLAGS += -DDIRETTA_SDK_VARIANT=\"$(FULL_VARIANT)\"
+CXXFLAGS += -DDIRETTA_SDK_NOLOG=$(SDK_NOLOG)
+CXXFLAGS += -DDIRETTA_DAEMON_VERSION=\"$(DAEMON_VERSION)\"
+
 $(info ✓ SDK validation passed)
+$(info ✓ SDK package: $(SDK_PACKAGE_VERSION), ReleaseNo: $(SDK_RELEASE))
 $(info )
+
+endif
 
 # ============================================
 # Paths and Libraries
@@ -348,7 +402,7 @@ $(info ║  Solutions:                                                      ║)
 $(info ║  1. Download matching headers:                                   ║)
 $(info ║     wget https://ffmpeg.org/releases/ffmpeg-5.1.2.tar.xz         ║)
 $(info ║     tar xf ffmpeg-5.1.2.tar.xz && mv ffmpeg-5.1.2 ffmpeg-headers ║)
-$(info ║     make clean && make                                           ║)
+$(info ║     make DIRETTA_SDK_PATH=/path/to/DirettaHostSDK_$(DIRETTA_SDK_BASELINE_PACKAGE) clean        ║)
 $(info ║                                                                  ║)
 $(info ║  2. Or specify matching library path:                            ║)
 $(info ║     make FFMPEG_LIB_PATH=/path/to/ffmpeg-7.x/lib                 ║)
@@ -389,6 +443,17 @@ ifneq (,$(wildcard $(SDK_LIB_ACQUA)))
     LIBS += -lACQUA_$(FULL_VARIANT)$(NOLOG_SUFFIX)
 endif
 
+DPDK ?= 0
+DPDK_PKG_CONFIG ?= pkg-config
+ifeq ($(DPDK),1)
+    ifeq ($(shell $(DPDK_PKG_CONFIG) --exists libdpdk && echo yes),)
+        $(error DPDK=1 requires libdpdk in pkg-config)
+    endif
+    CXXFLAGS += -DDIRETTA_WITH_DPDK
+    INCLUDES += $(shell $(DPDK_PKG_CONFIG) --cflags libdpdk)
+    LIBS += $(shell $(DPDK_PKG_CONFIG) --libs libdpdk)
+endif
+
 # ============================================
 # Source Files - SIMPLIFIED ARCHITECTURE
 # ============================================
@@ -400,10 +465,21 @@ BINDIR = bin
 # Simplified architecture source files:
 # - DirettaSync.cpp replaces DirettaSyncAdapter.cpp + DirettaOutput.cpp
 SOURCES = \
+    $(SRCDIR)/DpdkIpv6Lite.cpp \
+    $(SRCDIR)/DpdkEthernetSocket.cpp \
+    $(SRCDIR)/DpdkPortDpdk.cpp \
+    $(SRCDIR)/DpdkNic.cpp \
+    $(SRCDIR)/DirettaConfig.cpp \
+    $(SRCDIR)/DirettaDeviceSettings.cpp \
+    $(SRCDIR)/DirettaStatus.cpp \
     $(SRCDIR)/main.cpp \
     $(SRCDIR)/DirettaRenderer.cpp \
     $(SRCDIR)/AudioEngine.cpp \
+    $(SRCDIR)/DecodedTrackBuffer.cpp \
+    $(SRCDIR)/BufferedAudioTrack.cpp \
     $(SRCDIR)/DirettaSync.cpp \
+    $(SRCDIR)/DirettaDiagnostics.cpp \
+    $(SRCDIR)/DirettaDiagnosticSession.cpp \
     $(SRCDIR)/IPCServer.cpp
 
 # C sources (AVX optimized memcpy - x86 with AVX2 only)
@@ -423,21 +499,65 @@ C_DEPENDS = $(C_OBJECTS:.o=.d)
 DEPENDS = $(OBJECTS:.o=.d) $(C_DEPENDS)
 
 TARGET = $(BINDIR)/DirettaRenderer
+BUILD_INFO = $(BINDIR)/DirettaRenderer.build-info
+
+# The stamp key prevents objects compiled against another SDK package,
+# release, architecture variant, or logging mode from being reused.
+SDK_BUILD_STAMP = $(OBJDIR)/.sdk-build-$(DAEMON_VERSION)-$(SDK_PACKAGE_VERSION)-$(SDK_RELEASE)-$(FULL_VARIANT)-$(SDK_NOLOG)-$(SDK_HOST_SHA256)-$(SDK_ACQUA_SHA256).stamp
+
+SDK_LINK_LIBS = $(SDK_LIB_DIRETTA)
+ifneq (,$(wildcard $(SDK_LIB_ACQUA)))
+    SDK_LINK_LIBS += $(SDK_LIB_ACQUA)
+endif
 
 # ============================================
 # Build Rules
 # ============================================
 
-.PHONY: all clean info show-arch list-variants
+.PHONY: all clean info show-arch list-variants build-info verify-build-info test
 
-all: $(TARGET)
+all: $(TARGET) $(BUILD_INFO)
 	@echo ""
 	@echo "Build complete: $(TARGET)"
 	@echo "Architecture: IPC controlled (DirettaSync unified)"
 
-$(TARGET): $(OBJECTS) $(C_OBJECTS) | $(BINDIR)
+$(TARGET): $(OBJECTS) $(C_OBJECTS) $(SDK_LINK_LIBS) | $(BINDIR)
 	@echo "Linking $(TARGET)..."
 	$(CXX) $(OBJECTS) $(C_OBJECTS) $(LDFLAGS) $(LIBS) -o $(TARGET)
+
+$(BUILD_INFO): $(TARGET) | $(BINDIR)
+	@set -eu; \
+	git_commit=$$(git -C "$(CURDIR)" rev-parse HEAD 2>/dev/null || echo unknown); \
+	git_dirty=$$(test -z "$$(git -C "$(CURDIR)" status --porcelain 2>/dev/null)" && echo 0 || echo 1); \
+	binary_sha256=$$(sha256sum "$(TARGET)" | awk '{print $$1}'); \
+	{ \
+		echo "daemon_version=$(DAEMON_VERSION)"; \
+		echo "git_commit=$$git_commit"; \
+		echo "git_dirty=$$git_dirty"; \
+		echo "sdk_package=$(SDK_PACKAGE_VERSION)"; \
+		echo "sdk_release=$(SDK_RELEASE)"; \
+		echo "variant=$(FULL_VARIANT)"; \
+		echo "NOLOG=$(SDK_NOLOG)"; \
+		echo "sdk_host_sha256=$(SDK_HOST_SHA256)"; \
+		echo "sdk_acqua_sha256=$(SDK_ACQUA_SHA256)"; \
+		echo "binary_sha256=$$binary_sha256"; \
+		echo "build_date=$$(date -u +%Y-%m-%dT%H:%M:%SZ)"; \
+	} > "$@.tmp"; \
+	mv "$@.tmp" "$@"
+
+build-info: $(BUILD_INFO)
+	@cat $(BUILD_INFO)
+
+verify-build-info: $(BUILD_INFO)
+	@set -eu; \
+	test "$$(sed -n 's/^sdk_package=//p' $(BUILD_INFO))" = "$(DIRETTA_SDK_BASELINE_PACKAGE)"; \
+	test "$$(sed -n 's/^sdk_release=//p' $(BUILD_INFO))" = "$(DIRETTA_SDK_BASELINE_RELEASE)"; \
+	test "$$(sed -n 's/^variant=//p' $(BUILD_INFO))" = "$(FULL_VARIANT)"; \
+	test "$$(sed -n 's/^NOLOG=//p' $(BUILD_INFO))" = "$(SDK_NOLOG)"; \
+	recorded_sha=$$(sed -n 's/^binary_sha256=//p' $(BUILD_INFO)); \
+	actual_sha=$$(sha256sum $(TARGET) | awk '{print $$1}'); \
+	test "$$recorded_sha" = "$$actual_sha"; \
+	echo "Build info verified: SDK$(DIRETTA_SDK_BASELINE_PACKAGE), $(FULL_VARIANT), NOLOG=$(SDK_NOLOG), SHA256=$$actual_sha"
 
 $(OBJDIR)/%.o: $(SRCDIR)/%.cpp | $(OBJDIR)
 	@echo "Compiling $<..."
@@ -447,6 +567,12 @@ $(OBJDIR)/%.o: $(SRCDIR)/%.cpp | $(OBJDIR)
 $(OBJDIR)/%.o: $(SRCDIR)/%.c | $(OBJDIR)
 	@echo "Compiling $< (C/AVX)..."
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
+$(SDK_BUILD_STAMP):
+	@mkdir -p $(OBJDIR)
+	@touch $@
+
+$(OBJECTS) $(C_OBJECTS): $(SDK_BUILD_STAMP)
 
 $(OBJDIR):
 	@mkdir -p $(OBJDIR)
@@ -471,13 +597,122 @@ info:
 # Test Target
 # ============================================
 
+CONFIG_TEST_CXXFLAGS = -std=c++17 -Wall -Wextra -O2 -pthread \
+	-DDIRETTA_DAEMON_VERSION=\"g1-test-daemon-0.0.1\" \
+	-DDIRETTA_SDK_PACKAGE_VERSION=\"g1-test-sdk-149-8\" \
+	-DDIRETTA_SDK_RELEASE_NO=9149
+
+bin/test_dpdk_ipv6: tests/test_dpdk_ipv6.cpp src/DpdkIpv6Lite.cpp src/DpdkIpv6Lite.h Makefile | $(BINDIR)
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_dpdk_ipv6.cpp src/DpdkIpv6Lite.cpp -o $@
+
+bin/test_dpdk_socket: tests/test_dpdk_socket.cpp src/DpdkEthernetSocket.cpp src/DpdkIpv6Lite.cpp src/DpdkEthernetSocket.h src/DpdkIpv6Lite.h src/DpdkPort.h Makefile | $(BINDIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $(filter %.cpp,$^) -o $@ $(LDFLAGS) $(LIBS)
+
+bin/test_dpdk_nic: tests/test_dpdk_nic.cpp src/DpdkNic.cpp src/DpdkEthernetSocket.cpp src/DpdkIpv6Lite.cpp src/DpdkPortDpdk.cpp src/DpdkNic.h src/DpdkEthernetSocket.h src/DpdkIpv6Lite.h src/DpdkPort.h Makefile | $(BINDIR)
+	$(CXX) $(filter-out -DDIRETTA_WITH_DPDK,$(CXXFLAGS)) $(INCLUDES) $(filter %.cpp,$^) -o $@ $(LDFLAGS) $(LIBS)
+
+bin/test_diretta_config: tests/test_diretta_config.cpp src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
+	@echo "Building host-only DirettaConfig tests..."
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_diretta_config.cpp src/DirettaConfig.cpp -o $@
+
+bin/test_cli_config: tests/test_cli_config.cpp src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
+	@echo "Building host-only CLI config tests..."
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_cli_config.cpp src/DirettaConfig.cpp -o $@
+
+bin/test_transfer_profile: tests/test_transfer_profile.cpp src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
+	@echo "Building host-only transfer profile tests..."
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_transfer_profile.cpp src/DirettaConfig.cpp -o $@
+
+bin/test_sync_open_adapter: tests/test_sync_open_adapter.cpp src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
+	@echo "Building SDK-header sync open adapter tests..."
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc -I$(SDK_PATH)/Host tests/test_sync_open_adapter.cpp src/DirettaConfig.cpp -o $@
+
+bin/test_diretta_status: tests/test_diretta_status.cpp src/DirettaStatus.cpp src/DirettaStatus.h src/DirettaBuildInfo.h src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
+	@echo "Building host-only Diretta status tests..."
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_diretta_status.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp -o $@
+
+bin/test_ipc_config: tests/test_ipc_config.cpp src/DirettaStatus.cpp src/DirettaStatus.h src/DirettaBuildInfo.h src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
+	@echo "Building host-only IPC config tests..."
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_ipc_config.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp -o $@
+
+bin/test_device_settings: tests/test_device_settings.cpp src/DirettaDeviceSettings.cpp src/DirettaDeviceSettings.h Makefile | $(BINDIR)
+	@echo "Building host-only device settings tests..."
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_device_settings.cpp src/DirettaDeviceSettings.cpp -o $@
+
+bin/test_ipc_device_settings: tests/test_ipc_device_settings.cpp src/IPCServer.cpp src/IPCServer.h src/DirettaDeviceSettings.cpp src/DirettaDeviceSettings.h src/DirettaStatus.cpp src/DirettaStatus.h src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
+	@echo "Building host-only device settings IPC tests..."
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_ipc_device_settings.cpp src/IPCServer.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp -o $@
+
+bin/test_diretta_diagnostics: tests/test_diretta_diagnostics.cpp src/DirettaDiagnostics.cpp src/DirettaDiagnostics.h Makefile | $(BINDIR)
+	@echo "Building host-only Diretta diagnostics tests..."
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_diretta_diagnostics.cpp src/DirettaDiagnostics.cpp -o $@
+
+bin/test_ipc_diagnostics: tests/test_ipc_diagnostics.cpp src/IPCServer.cpp src/IPCServer.h src/DirettaDeviceSettings.cpp src/DirettaDeviceSettings.h src/DirettaStatus.cpp src/DirettaStatus.h src/DirettaConfig.cpp src/DirettaConfig.h src/DirettaDiagnostics.h Makefile | $(BINDIR)
+	@echo "Building host-only diagnostic counters IPC tests..."
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_ipc_diagnostics.cpp src/IPCServer.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp -o $@
+
+DPDK_TEST_SOURCES = src/DpdkNic.cpp src/DpdkPortDpdk.cpp src/DpdkEthernetSocket.cpp src/DpdkIpv6Lite.cpp
+
+bin/test_diretta_sync_diagnostics: tests/test_diretta_sync_diagnostics.cpp src/DirettaSync.cpp $(DPDK_TEST_SOURCES) src/DirettaSync.h src/DirettaDiagnostics.cpp src/DirettaDiagnostics.h src/DirettaDeviceSettings.cpp src/DirettaDeviceSettings.h src/DirettaStatus.cpp src/DirettaStatus.h src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
+	@echo "Building SDK DirettaSync diagnostics tests..."
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -DDIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS tests/test_diretta_sync_diagnostics.cpp src/DirettaSync.cpp $(DPDK_TEST_SOURCES) src/DirettaDiagnostics.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp $(LDFLAGS) $(LIBS) -o $@
+
+bin/test_diretta_sync_lifecycle: tests/test_diretta_sync_lifecycle.cpp src/DirettaSync.cpp $(DPDK_TEST_SOURCES) src/DirettaSync.h src/DirettaDiagnostics.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp Makefile | $(BINDIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -DDIRETTA_SYNC_LIFECYCLE_TEST_SEAMS tests/test_diretta_sync_lifecycle.cpp src/DirettaSync.cpp $(DPDK_TEST_SOURCES) src/DirettaDiagnostics.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp $(LDFLAGS) $(LIBS) -o $@
+
+bin/test_diretta_renderer_diagnostics: tests/test_diretta_renderer_diagnostics.cpp src/DirettaRenderer.cpp src/DirettaRenderer.h src/AudioEngine.cpp src/AudioEngine.h src/DecodedTrackBuffer.cpp src/DecodedTrackBuffer.h src/BufferedAudioTrack.cpp src/BufferedAudioTrack.h src/DirettaSync.cpp $(DPDK_TEST_SOURCES) src/DirettaSync.h src/DirettaDiagnostics.cpp src/DirettaDiagnostics.h src/DirettaDiagnosticSession.cpp src/DirettaDiagnosticSession.h src/IPCServer.cpp src/IPCServer.h src/DirettaDeviceSettings.cpp src/DirettaDeviceSettings.h src/DirettaStatus.cpp src/DirettaStatus.h src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
+	@echo "Building SDK DirettaRenderer diagnostics tests..."
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -DDIRETTA_SYNC_DIAGNOSTIC_TEST_SEAMS $(filter %.cpp,$^) $(LDFLAGS) $(LIBS) -o $@
+
+bin/test_diretta_diagnostic_session: tests/test_diretta_diagnostic_session.cpp src/DirettaDiagnosticSession.cpp src/DirettaDiagnosticSession.h Makefile | $(BINDIR)
+	@echo "Building host-only diagnostic session tests..."
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_diretta_diagnostic_session.cpp src/DirettaDiagnosticSession.cpp -o $@
+
 TEST_TARGET = $(BINDIR)/test_audio_memory
 TEST_SOURCES = $(SRCDIR)/test_audio_memory.cpp
 TEST_OBJECTS = $(TEST_SOURCES:$(SRCDIR)/%.cpp=$(OBJDIR)/%.o)
 
-test: $(TEST_TARGET)
-	@echo "Running tests..."
-	@./$(TEST_TARGET)
+.PHONY: test-memory-playback
+test-memory-playback: $(BINDIR)/test_audio_decoder_output $(BINDIR)/test_decoded_track_buffer
+	@set -eu; case '$(MEMORY_PLAYBACK_CASE)' in \
+	  buffer_*) ./$(BINDIR)/test_decoded_track_buffer '$(MEMORY_PLAYBACK_CASE)' ;; \
+	  '') ./$(BINDIR)/test_audio_decoder_output; ./$(BINDIR)/test_decoded_track_buffer ;; \
+	  *) ./$(BINDIR)/test_audio_decoder_output '$(MEMORY_PLAYBACK_CASE)' ;; \
+	esac
+
+$(BINDIR)/test_audio_decoder_output: tests/test_audio_decoder_output.cpp src/AudioEngine.cpp src/AudioEngine.h src/DecodedTrackBuffer.cpp src/DecodedTrackBuffer.h src/BufferedAudioTrack.cpp src/BufferedAudioTrack.h Makefile | $(BINDIR)
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) $(INCLUDES) tests/test_audio_decoder_output.cpp src/AudioEngine.cpp src/DecodedTrackBuffer.cpp src/BufferedAudioTrack.cpp $(FFMPEG_LDFLAGS) -lavformat -lavcodec -lavutil -lswresample -o $@
+
+$(BINDIR)/test_decoded_track_buffer: tests/test_decoded_track_buffer.cpp src/DecodedTrackBuffer.cpp src/DecodedTrackBuffer.h src/AudioEngine.h Makefile | $(BINDIR)
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) $(FFMPEG_INCLUDES) -Isrc tests/test_decoded_track_buffer.cpp src/DecodedTrackBuffer.cpp -o $@
+
+FOCUSED_TEST_TARGETS = \
+	$(BINDIR)/test_dpdk_ipv6 \
+	$(BINDIR)/test_dpdk_socket \
+	$(BINDIR)/test_dpdk_nic \
+	$(BINDIR)/test_audio_decoder_output \
+	$(BINDIR)/test_decoded_track_buffer \
+	$(BINDIR)/test_diretta_config \
+	$(BINDIR)/test_cli_config \
+	$(BINDIR)/test_transfer_profile \
+	$(BINDIR)/test_sync_open_adapter \
+	$(BINDIR)/test_diretta_status \
+	$(BINDIR)/test_ipc_config \
+	$(BINDIR)/test_device_settings \
+	$(BINDIR)/test_ipc_device_settings \
+	$(BINDIR)/test_diretta_diagnostics \
+	$(BINDIR)/test_ipc_diagnostics \
+	$(BINDIR)/test_diretta_diagnostic_session \
+	$(BINDIR)/test_diretta_sync_diagnostics \
+	$(BINDIR)/test_diretta_sync_lifecycle \
+	$(BINDIR)/test_diretta_renderer_diagnostics
+
+test: $(FOCUSED_TEST_TARGETS) $(TEST_TARGET)
+	@set -eu; \
+	for test_target in $(FOCUSED_TEST_TARGETS) $(TEST_TARGET); do \
+		echo "Running $$test_target..."; \
+		./$$test_target; \
+	done
 
 $(TEST_TARGET): $(TEST_OBJECTS) | $(BINDIR)
 	@echo "Linking $(TEST_TARGET)..."

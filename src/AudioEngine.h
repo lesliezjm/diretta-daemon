@@ -8,6 +8,9 @@
 #include <condition_variable>
 #include <functional>
 #include <thread>
+#include <cstdint>
+#include <chrono>
+#include <vector>
 
 extern "C" {
 #include <libavformat/avformat.h>
@@ -45,6 +48,17 @@ struct TrackInfo {
                   isDSD(false), dsdRate(0), isCompressed(true), isRemoteStream(false),
                   dsdSourceFormat(DSDSourceFormat::Unknown),
                   s24Alignment(S24Alignment::Unknown) {}
+};
+
+size_t decodedValidBytes(const TrackInfo& format, size_t frames);
+
+enum class DecoderReadState { Data, End, Failed, Cancelled };
+
+struct DecoderReadResult {
+    DecoderReadState state = DecoderReadState::Failed;
+    size_t frames = 0;
+    size_t bytes = 0;
+    std::string error;
 };
 
 /**
@@ -87,6 +101,10 @@ public:
      * @return true if successful, false otherwise
      */
     bool open(const std::string& url);
+    void enableBufferedRead(const std::atomic<bool>& cancelled,
+                            std::chrono::milliseconds idleTimeout = std::chrono::seconds(10));
+    DecoderReadResult readDecodedBlock(uint8_t* output, size_t maxFrames, const TrackInfo& format);
+    std::string bufferedReadError() const;
 
     /**
      * @brief Close the decoder
@@ -124,6 +142,24 @@ public:
     bool seek(double seconds);
 
 private:
+    static int interruptInput(void* context);
+    void beginInputOperation();
+    void noteInputProgress();
+    void recordInputError(int code);
+    bool openBufferedWave(const std::string& url);
+    DecoderReadResult readBufferedWave(uint8_t* output, size_t frames);
+    const std::atomic<bool>* m_inputCancelled = nullptr;
+    std::chrono::milliseconds m_inputIdleTimeout{10000};
+    std::chrono::steady_clock::time_point m_inputDeadline{};
+    int64_t m_lastInputBytes = 0;
+    int m_inputError = 0;
+    bool m_inputTimedOut = false;
+    bool m_producedBufferedAudio = false;
+    AudioBuffer m_bufferedReadScratch;
+    AVIOContext* m_waveIO = nullptr;
+    uint64_t m_waveDataSize = 0;
+    uint64_t m_waveRead = 0;
+    int64_t m_waveDataOffset = 0;
     AVFormatContext* m_formatContext;
     AVCodecContext* m_codecContext;
     SwrContext* m_swrContext;
@@ -141,6 +177,8 @@ private:
     bool m_dffMode = false;          // True when using custom DSDIFF parser
     AVIOContext* m_dffIO = nullptr;  // FFmpeg I/O context for HTTP reading
     int64_t m_dffDataRemaining = 0;  // Bytes of DSD audio data left to read
+    int64_t m_dffDataOffset = 0;
+    int64_t m_dffDataSize = 0;
     bool openDFF(const std::string& url);  // Custom DSDIFF parser
 
     // DSD packet remainder ring buffer (O(1) push/pop, replaces O(n) memmove)
@@ -261,6 +299,9 @@ private:
  * Manages audio decoding, buffering, and gapless transitions.
  * Supports pre-loading next track for seamless playback.
  */
+class BufferedAudioTrack;
+class DecodedTrackBudget;
+
 class AudioEngine {
 public:
     /**
@@ -296,7 +337,7 @@ public:
     /**
      * @brief Callback for track end
      */
-    using TrackEndCallback = std::function<void()>;
+    using TrackEndCallback = std::function<void(uint64_t)>;
 
     /**
      * @brief Callback after an asynchronous seek has actually completed.
@@ -339,6 +380,11 @@ public:
      * @param metadata Track metadata (optional)
      */
     void setCurrentURI(const std::string& uri, const std::string& metadata, bool forceReopen = false);
+
+    // Invalidates an EOF callback that has already left the audio mutex but is
+    // still waiting for renderer lifecycle ownership.
+    void invalidateTrackEnd() { m_trackGeneration.fetch_add(1, std::memory_order_acq_rel); }
+    uint64_t getTrackGeneration() const { return m_trackGeneration.load(std::memory_order_acquire); }
 
     /**
      * @brief Set next track URI for gapless playback
@@ -419,9 +465,56 @@ public:
      */
     bool process(size_t samplesNeeded);
 
+    struct BufferedStatus {
+        uint64_t generation = 0;
+        std::string path;
+        double position = 0;
+        bool ready = false;
+        bool eof = false;
+        std::string error;
+        TrackInfo format;
+        bool finalizing = false;
+        uint64_t cacheBytes = 0;
+        uint64_t peakCacheBytes = 0;
+    };
+
+    uint64_t startBuffered(size_t limitBytes, std::function<size_t(const TrackInfo&)> blockFrames);
+    uint64_t queueBuffered(const std::string& path, const std::string& metadata);
+    void setBufferedTransitionReady(std::function<bool(const TrackInfo&, const TrackInfo&)> callback);
+    void failBufferedOutput(std::string reason);
+    bool expireBufferedOutput(std::chrono::steady_clock::time_point now);
+    BufferedStatus bufferedStatus() const;
+    bool hasBufferedSession() const { return m_buffered.load(); }
+    bool bufferedOutputInFlight() const { return m_bufferedOutput.load(); }
+    uint64_t bufferedOutputGeneration() const { return m_bufferedOutputGeneration.load(); }
+
 private:
+    bool processBuffered();
+    void retireBufferedLocked(std::unique_ptr<BufferedAudioTrack>& track);
+    void stopBufferedLocked();
+    void failBufferedOutputLocked(std::string reason);
+    std::atomic<bool> m_buffered{false};
+    std::atomic<bool> m_bufferedOutput{false};
+    std::atomic<uint64_t> m_bufferedOutputGeneration{0};
+    std::chrono::steady_clock::time_point m_bufferedOutputDeadline{};
+    std::unique_ptr<BufferedAudioTrack> m_bufferedCurrent;
+    std::unique_ptr<BufferedAudioTrack> m_bufferedNext;
+    std::vector<std::unique_ptr<BufferedAudioTrack>> m_retiredBuffered;
+    std::shared_ptr<DecodedTrackBudget> m_bufferedBudget;
+    std::function<size_t(const TrackInfo&)> m_bufferedBlockFrames;
+    std::function<bool(const TrackInfo&, const TrackInfo&)> m_bufferedTransitionReady;
+    BufferedStatus m_bufferedStatus;
+    bool m_bufferedFormatReady = false;
+    bool m_bufferedAnnounced = false;
+    bool m_bufferedSeekPending = false;
+    bool m_bufferedNextRetried = false;
+    bool m_bufferedFromQueue = false;
+    bool m_bufferedAtBoundary = false;
+    uint64_t m_bufferedCursor = 0;
+    uint64_t m_nextBufferedGeneration = 0;
     std::atomic<State> m_state;
     std::atomic<int> m_trackNumber;
+    std::atomic<uint64_t> m_trackGeneration{0};
 
     // Current and next track
     std::string m_currentURI;

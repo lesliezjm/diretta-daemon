@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- Add the experimental DPDK port and IPv6 transport components, with fake-port tests for UDP and neighbor discovery.
+- Parse dedicated NIC mode and validate the supplied PCI and MAC identity for the DPDK integration under development.
+- Added Diretta Host SDK 160.1 support. The 160 connection path starts playback after `connect()` and uses the bounded online check. Target and Sink settings commands report unavailable on SDK 160, whose headers no longer expose the device settings API.
+- Added optional background decoding and bounded decoded-audio memory playback with separate current and next track buffers.
+- Sender thread creation, scheduling, terminal-state handling, and joining now remain with the official Diretta SDK. Connection setup preserves the configured SDK audio CPU instead of overwriting it with CPU 0; CRITICAL mode uses the SDK's FIFO 99 policy.
+- `diagnostic_counters` is now schema 2: it adds `maxCallbackNs`, `p50CallbackNs`, `p95CallbackNs`, and `p99CallbackNs`. The microsecond fields are still emitted and are rounded *up* from the nanosecond value, so a schema 1 consumer sees the same conservative bound it saw before.
+- Callback durations are bucketed in nanoseconds with eight sub-buckets per octave (relative error at most 12.5%) instead of microsecond powers of two, and bucket selection is O(1) via a leading-zero count rather than a loop over up to 32 buckets in the audio callback.
+
+### Fixed
+- Match SDK 160.1 receive buffer and timeout behavior over DPDK, and give Sync independent control and raw socket handles.
+- Wait for the SDK 160 sender to exit before releasing connection resources after a failed Target warmup or disconnect.
+- Report a buffered Target startup timeout after 12 seconds and discard results from an expired output attempt.
+- Stop buffered playback and release both track caches when an open Diretta Target disconnects during pause or buffering.
+- Buffered DFF playback now reports natural completion after delivering the final frame.
+- STOP responses are sent after the SDK lifecycle completes, and format-reopen failures no longer retain flags for a closed SDK session.
+- The stream-callback timer cast its measurement to microseconds, which truncates toward zero. Callbacks routinely complete in well under a microsecond, so every sample was recorded as 0 and the histogram reported a constant 1 us for p50/p95/p99. Timing is now taken in nanoseconds.
+
 ## [3.0.4] - 2026-07-15
 
 ### Added
