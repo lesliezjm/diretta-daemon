@@ -647,6 +647,10 @@ bin/test_ipc_device_settings: tests/test_ipc_device_settings.cpp src/IPCServer.c
 	@echo "Building host-only device settings IPC tests..."
 	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_ipc_device_settings.cpp src/IPCServer.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp -o $@
 
+bin/test_ipc_discover_contract: tests/test_ipc_discover_contract.cpp src/IPCServer.cpp src/IPCServer.h src/DirettaDeviceSettings.cpp src/DirettaDeviceSettings.h src/DirettaStatus.cpp src/DirettaStatus.h src/DirettaConfig.cpp src/DirettaConfig.h Makefile | $(BINDIR)
+	@echo "Building host-only discover contract IPC tests..."
+	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_ipc_discover_contract.cpp src/IPCServer.cpp src/DirettaDeviceSettings.cpp src/DirettaStatus.cpp src/DirettaConfig.cpp -o $@
+
 bin/test_diretta_diagnostics: tests/test_diretta_diagnostics.cpp src/DirettaDiagnostics.cpp src/DirettaDiagnostics.h Makefile | $(BINDIR)
 	@echo "Building host-only Diretta diagnostics tests..."
 	$(CXX) $(CONFIG_TEST_CXXFLAGS) -Isrc tests/test_diretta_diagnostics.cpp src/DirettaDiagnostics.cpp -o $@
@@ -704,6 +708,7 @@ FOCUSED_TEST_TARGETS = \
 	$(BINDIR)/test_ipc_config \
 	$(BINDIR)/test_device_settings \
 	$(BINDIR)/test_ipc_device_settings \
+	$(BINDIR)/test_ipc_discover_contract \
 	$(BINDIR)/test_diretta_diagnostics \
 	$(BINDIR)/test_ipc_diagnostics \
 	$(BINDIR)/test_diretta_diagnostic_session \
