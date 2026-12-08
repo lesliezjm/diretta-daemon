@@ -127,12 +127,9 @@ int main() {
         IPCServer::DiscoverResult result;
         result.ok = true;
         const std::string r = discoverOnce("ok-empty", result, true);
-        expect(r.find("\"ok\":true") != std::string::npos,
-               "successful empty scan reports ok:true");
-        expect(r.find("\"targets\":[]") != std::string::npos,
-               "successful empty scan has an empty target list");
-        expect(r.find("\"count\":0") != std::string::npos,
-               "successful empty scan reports count 0");
+        const std::string expectedEmpty = "{\"ok\":true,\"targets\":[],\"count\":0}";
+        expect(r == expectedEmpty,
+               "successful empty scan matches the legacy response byte for byte; got " + r);
     }
     {
         IPCServer::DiscoverResult result;
@@ -149,14 +146,12 @@ int main() {
         target.productId = 0x6573;
         result.targets.push_back(target);
         const std::string r = discoverOnce("ok-one", result, true);
-        expect(r.find("\"ok\":true") != std::string::npos,
-               "successful scan with a target reports ok:true");
-        expect(r.find("\"index\":1") != std::string::npos &&
-                   r.find("\"name\":\"Fixture\"") != std::string::npos &&
-                   r.find("\"output\":\"USB\"") != std::string::npos,
-               "target fields keep the legacy shape");
-        expect(r.find("\"count\":1") != std::string::npos,
-               "successful scan reports count 1");
+        const std::string expectedOne =
+            "{\"ok\":true,\"targets\":[{\"index\":1,\"name\":\"Fixture\",\"output\":\"USB\","
+            "\"portIn\":19646,\"portOut\":19646,\"multiport\":false,\"config\":\"\",\"version\":6,"
+            "\"productId\":\"0x6573\"}],\"count\":1}";
+        expect(r == expectedOne,
+               "successful scan matches the legacy response byte for byte (all nine fields); got " + r);
     }
     {
         const std::string r =
