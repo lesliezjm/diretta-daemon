@@ -64,7 +64,14 @@ public:
         uint64_t productId;
     };
 
-    using DiscoverTargetsCallback = std::function<std::vector<TargetInfo>()>;
+    struct DiscoverResult {
+        bool ok;
+        std::vector<TargetInfo> targets;
+        std::string error;
+        std::string error_code;
+    };
+
+    using DiscoverTargetsCallback = std::function<DiscoverResult()>;
 
     struct BufferedCommandResult {
         bool ok;

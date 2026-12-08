@@ -374,8 +374,12 @@ void IPCServer::processLine(int fd, const std::string& line) {
     // Discover targets: available to all connections
     if (cmd == CMD_DISCOVER_TARGETS) {
         if (m_callbacks.onDiscoverTargets) {
-            auto targets = m_callbacks.onDiscoverTargets();
-            sendJson(fd, buildTargetsJson(targets));
+            auto result = m_callbacks.onDiscoverTargets();
+            if (result.ok) {
+                sendJson(fd, buildTargetsJson(result.targets));
+            } else {
+                sendJson(fd, buildErrorWithCode(result.error_code, result.error));
+            }
         } else {
             sendJson(fd, buildError("discover_targets not available"));
         }

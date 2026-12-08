@@ -976,13 +976,16 @@ bool DirettaRenderer::start(std::atomic<bool>* stopSignal) {
             m_running = false;
         };
 
-        ipcCallbacks.onDiscoverTargets = []() -> std::vector<IPCServer::TargetInfo> {
-            auto raw = DirettaSync::discoverTargets();
-            std::vector<IPCServer::TargetInfo> result;
-            result.reserve(raw.size());
-            for (const auto& t : raw) {
-                result.push_back({t.index, t.name, t.output, t.portIn, t.portOut,
-                                  t.multiport, t.config, t.version, t.productId});
+        ipcCallbacks.onDiscoverTargets = []() -> IPCServer::DiscoverResult {
+            auto raw = DirettaSync::discoverTargetsDetailed();
+            IPCServer::DiscoverResult result;
+            result.ok = raw.ok;
+            result.error = raw.error;
+            result.error_code = raw.error_code;
+            result.targets.reserve(raw.targets.size());
+            for (const auto& t : raw.targets) {
+                result.targets.push_back({t.index, t.name, t.output, t.portIn, t.portOut,
+                                          t.multiport, t.config, t.version, t.productId});
             }
             return result;
         };

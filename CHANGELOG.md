@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- `discover_targets` now distinguishes a scan failure from a successful empty scan: failures answer `ok:false` with `error_code` `find_open_failed` or `find_failed`, while an empty result list stays `ok:true`, so consumers can tell "absent" from "unknown".
+
 ### Changed
 - Add the experimental DPDK port and IPv6 transport components, with fake-port tests for UDP and neighbor discovery.
 - Parse dedicated NIC mode and validate the supplied PCI and MAC identity for the DPDK integration under development.
