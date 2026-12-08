@@ -1096,8 +1096,8 @@ void DirettaSync::listTargets() {
     find.close();
 }
 
-std::vector<DirettaSync::TargetInfo> DirettaSync::discoverTargets() {
-    std::vector<TargetInfo> result;
+DirettaSync::DiscoverOutcome DirettaSync::discoverTargetsDetailed() {
+    DiscoverOutcome outcome;
 
     DIRETTA::Find::Setting findSettings;
     findSettings.Loopback = false;
@@ -1105,15 +1105,23 @@ std::vector<DirettaSync::TargetInfo> DirettaSync::discoverTargets() {
 
     DIRETTA::Find find(findSettings);
     if (!find.open()) {
-        return result;
+        outcome.error_code = "find_open_failed";
+        outcome.error = "Diretta Find could not open";
+        return outcome;
     }
 
     DIRETTA::Find::PortResalts results;
-    if (!find.findOutput(results) || results.empty()) {
+    if (!find.findOutput(results)) {
         find.close();
-        return result;
+        outcome.error_code = "find_failed";
+        outcome.error = "Diretta Find findOutput failed";
+        return outcome;
     }
+    find.close();
 
+    // A successful scan with no results is a legitimate empty answer, not a
+    // failure: consumers tell "absent" apart from "unknown" on ok=true.
+    outcome.ok = true;
     int index = 1;
     for (const auto& target : results) {
         const auto& info = target.second;
@@ -1127,11 +1135,14 @@ std::vector<DirettaSync::TargetInfo> DirettaSync::discoverTargets() {
         ti.config = info.config;
         ti.version = info.version;
         ti.productId = info.productID;
-        result.push_back(std::move(ti));
+        outcome.targets.push_back(std::move(ti));
     }
 
-    find.close();
-    return result;
+    return outcome;
+}
+
+std::vector<DirettaSync::TargetInfo> DirettaSync::discoverTargets() {
+    return discoverTargetsDetailed().targets;
 }
 
 void DirettaSync::logSinkCapabilities() {

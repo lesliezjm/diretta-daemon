@@ -535,6 +535,18 @@ public:
 
     static std::vector<TargetInfo> discoverTargets();
 
+    // discover_targets contract: distinguish "the scan failed" from "the scan
+    // succeeded and found nothing". ok=false carries a stable error_code
+    // (find_open_failed / find_failed); an empty targets vector with ok=true
+    // is the only legitimate "absent" evidence consumers may reason about.
+    struct DiscoverOutcome {
+        bool ok = false;
+        std::vector<TargetInfo> targets;
+        std::string error;
+        std::string error_code;
+    };
+    static DiscoverOutcome discoverTargetsDetailed();
+
 protected:
     //=========================================================================
     // DIRETTA::Sync Overrides
