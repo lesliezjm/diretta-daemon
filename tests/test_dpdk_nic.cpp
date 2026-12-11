@@ -22,7 +22,13 @@ void testPlan() {
     expect(planNicSockets(cfg, true).useDpdk, "dpdk mode with a DPDK build uses it");
 
     cfg.dpdkPci.clear();
-    expect(!planNicSockets(cfg, true).useDpdk, "no pci address never uses DPDK");
+    expect(!planNicSockets(cfg, true).useDpdk, "DPDK requires a port selector");
+
+    cfg.dpdkInterface = "eth0";
+    expect(planNicSockets(cfg, true).useDpdk, "DPDK accepts a Linux interface without a PCI address");
+    expect(!planNicSockets(cfg, false).useDpdk, "AF_PACKET requires a DPDK build");
+    cfg.dpdkPci = "0000:00:1f.6";
+    expect(!planNicSockets(cfg, true).useDpdk, "DPDK rejects conflicting port selectors");
 }
 }  // namespace
 

@@ -8,7 +8,10 @@ NicSocketPlan planNicSockets(const DirettaConfig& config, bool dpdkBuilt) {
     NicSocketPlan plan;
     if (config.nicMode != NicMode::Dpdk) { plan.reason = "kernel mode"; return plan; }
     if (!dpdkBuilt) { plan.reason = "built without DPDK"; return plan; }
-    if (config.dpdkPci.empty()) { plan.reason = "no pci address"; return plan; }
+    if (config.dpdkPci.empty() == config.dpdkInterface.empty()) {
+        plan.reason = "DPDK needs exactly one of a PCI address and a Linux interface";
+        return plan;
+    }
     plan.useDpdk = true;
     return plan;
 }
@@ -23,7 +26,7 @@ std::unique_ptr<NicSockets> NicSockets::open(const DirettaConfig& config, std::s
 
     auto sockets = std::unique_ptr<NicSockets>(new NicSockets());
     std::string error;
-    sockets->port_ = dpdk_lite::openDpdkPort(config.dpdkPci, config.dpdkMac, config.cpuAudio, error);
+    sockets->port_ = dpdk_lite::openDpdkPort(config.dpdkPci, config.dpdkInterface, config.dpdkMac, error);
     if (sockets->port_ == nullptr) { reason = error; return nullptr; }
     sockets->sock_ = std::make_unique<dpdk_lite::DpdkEthernetSocket>(*sockets->port_);
     reason.clear();
@@ -37,7 +40,7 @@ bool NicSockets::pump() {
     return sock_ != nullptr ? sock_->pumpOnce() : true;
 }
 
-bool NicSockets::active() const { return sock_ != nullptr; }
+bool NicSockets::active() const { return sock_ != nullptr && port_->ready(); }
 
 NicSockets::~NicSockets() = default;
 
@@ -106,7 +109,7 @@ ACQUA::EthernetSocket* createDedicatedNicSocket() {
 }
 
 void addDedicatedNicStatus(DirettaStatusSnapshot& status) {
-    if (!dedicatedNic) return;
+    if (!dedicatedNic || !dedicatedNic->active()) return;
     status.runtime.nicModeEffective = "dpdk";
     const auto counters = static_cast<dpdk_lite::DpdkEthernetSocket*>(dedicatedNic->control())->counters();
     status.runtime.dpdkSent = counters.sent;

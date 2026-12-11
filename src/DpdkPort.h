@@ -28,7 +28,7 @@ public:
 
 
 // 打不开就返回空，并且把原因写进 error —— 调用方据此退回内核 socket。
-std::unique_ptr<IDpdkPort> openDpdkPort(const std::string& pci, const std::string& wantMac,
-                                        int lcore, std::string& error);
+std::unique_ptr<IDpdkPort> openDpdkPort(const std::string& pci, const std::string& interface,
+                                      const std::string& wantMac, std::string& error);
 
 }  // namespace dpdk_lite

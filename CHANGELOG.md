@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- DPDK mode can use a dedicated Linux audio netdev with `--dpdk-interface` and `--dpdk-mac`. The AF_PACKET path uses one queue pair and supports standard Ethernet MTUs up to 1500. Choose either `--dpdk-interface` or `--dpdk-pci`.
 - `discover_targets` now distinguishes a scan failure from a successful empty scan: failures answer `ok:false` with `error_code` `find_open_failed` or `find_failed`, while an empty result list stays `ok:true`, so consumers can tell "absent" from "unknown".
 
 ### Changed

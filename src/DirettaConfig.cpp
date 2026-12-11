@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <initializer_list>
 #include <limits>
+#include <net/if.h>
 #include <set>
 #include <sstream>
 #include <string_view>
@@ -326,7 +327,7 @@ ParseResult parseConfig(const std::map<std::string, std::string>& overrides,
         "TRANSFER_MODE", "TRANSFER_FRAGMENTS", "PCM_OUTPUT_MODE",
         "TARGET_PROFILE_LIMIT", "TARGET_PROFILE_LIMIT_TIME", "MS_MODE_REQUEST",
         "CPU_AUDIO", "CPU_OTHER", "CPU_OTHER_RANGE",
-        "RENDERER_NAME", "FLEX_CYCLE", "NIC_MODE", "DPDK_PCI", "DPDK_MAC",
+        "RENDERER_NAME", "FLEX_CYCLE", "NIC_MODE", "DPDK_PCI", "DPDK_INTERFACE", "DPDK_MAC",
     };
     for (const auto& [key, value] : overrides) {
         (void)value;
@@ -411,9 +412,13 @@ ParseResult parseConfig(const std::map<std::string, std::string>& overrides,
         else if (nicMode->second != "kernel") addError(result, "NIC_MODE must be kernel or dpdk");
     }
     const auto pci = overrides.find("DPDK_PCI");
+    const auto interface = overrides.find("DPDK_INTERFACE");
     const auto mac = overrides.find("DPDK_MAC");
     if (pci != overrides.end()) result.config.dpdkPci = pci->second;
+    if (interface != overrides.end()) result.config.dpdkInterface = interface->second;
     if (mac != overrides.end()) result.config.dpdkMac = mac->second;
+    if (pci != overrides.end() && interface != overrides.end())
+        addError(result, "DPDK_PCI and DPDK_INTERFACE are mutually exclusive");
     if (result.config.nicMode == NicMode::Dpdk) {
         const auto validHex = [](const std::string& value, const std::string& pattern) {
             if (value.size() != pattern.size()) return false;
@@ -426,9 +431,19 @@ ParseResult parseConfig(const std::map<std::string, std::string>& overrides,
             }
             return true;
         };
-        if (!validHex(result.config.dpdkPci, "xxxx:xx:xx.x") ||
-            result.config.dpdkPci[8] > '1' || result.config.dpdkPci.back() > '7')
+        if (interface != overrides.end()) {
+            const auto& name = result.config.dpdkInterface;
+            if (name.empty() || name.size() >= IF_NAMESIZE || name == "." || name == ".." ||
+                name.find_first_of("/: \t\n\r\v\f,=[]") != std::string::npos ||
+                name.find('\0') != std::string::npos) {
+                addError(result, "DPDK_INTERFACE must be a Linux interface name without DPDK argument delimiters");
+            }
+        } else if (pci == overrides.end()) {
+            addError(result, "DPDK mode requires DPDK_PCI or DPDK_INTERFACE");
+        } else if (!validHex(result.config.dpdkPci, "xxxx:xx:xx.x") ||
+                   result.config.dpdkPci[8] > '1' || result.config.dpdkPci.back() > '7') {
             addError(result, "DPDK_PCI must be a PCI address");
+        }
         if (!validHex(result.config.dpdkMac, "xx:xx:xx:xx:xx:xx"))
             addError(result, "DPDK_MAC must be a MAC address");
     }
@@ -487,6 +502,7 @@ CommandLineResult parseCommandLine(int argc, char* argv[], std::size_t onlineCpu
         {"--ms-mode", "MS_MODE_REQUEST"},
         {"--nic-mode", "NIC_MODE"},
         {"--dpdk-pci", "DPDK_PCI"},
+        {"--dpdk-interface", "DPDK_INTERFACE"},
         {"--dpdk-mac", "DPDK_MAC"},
         {"--renderer-name", "RENDERER_NAME"},
         {"--cpu-audio", "CPU_AUDIO"},

@@ -169,6 +169,15 @@ void testDedicatedNicConfig() {
                     {"DPDK_MAC", "08:bf:b8:c9:15:b2"}}, "invalid PCI device number");
     expectRejected({{"NIC_MODE", "dpdk"}, {"DPDK_PCI", "0000:00:1f.6"},
                     {"DPDK_MAC", "bad"}}, "invalid MAC address");
+    const auto afPacket = parseConfig({{"NIC_MODE", "dpdk"}, {"DPDK_INTERFACE", "eth0"},
+                                      {"DPDK_MAC", "08:bf:b8:c9:15:b2"}}, 8);
+    expect(afPacket.ok && afPacket.config.nicMode == NicMode::Dpdk && afPacket.config.dpdkInterface == "eth0",
+           "valid AF_PACKET NIC");
+    expectRejected({{"NIC_MODE", "dpdk"}, {"DPDK_INTERFACE", "eth0"}}, "AF_PACKET requires a MAC address");
+    for (const std::string name : {"eth0,qpairs=2", "eth[0]", "eth0/other", "..", "abcdefghijklmnop", ""}) {
+        expectRejected({{"NIC_MODE", "dpdk"}, {"DPDK_INTERFACE", name},
+                        {"DPDK_MAC", "08:bf:b8:c9:15:b2"}}, "invalid AF_PACKET interface name");
+    }
     char program[] = "DirettaRenderer";
     char option1[] = "--nic-mode", value1[] = "dpdk";
     char option2[] = "--dpdk-pci", value2[] = "0000:00:1f.6";
@@ -176,6 +185,14 @@ void testDedicatedNicConfig() {
     char* argv[] = {program, option1, value1, option2, value2, option3, value3};
     const auto command = parseCommandLine(7, argv, 8);
     expect(command.ok && command.config.diretta.dpdkPci == value2, "DPDK command-line options");
+
+    char interfaceOption[] = "--dpdk-interface", interfaceName[] = "eth0";
+    char* afPacketArgv[] = {program, option1, value1, interfaceOption, interfaceName, option3, value3};
+    const auto interfaceCommand = parseCommandLine(7, afPacketArgv, 8);
+    expect(interfaceCommand.ok && interfaceCommand.config.diretta.dpdkInterface == interfaceName,
+           "AF_PACKET command-line options");
+    char* mixedArgv[] = {program, option1, value1, option2, value2, interfaceOption, interfaceName, option3, value3};
+    expect(!parseCommandLine(9, mixedArgv, 8).ok, "PCI and AF_PACKET command-line options are exclusive");
 }
 
 }  // namespace

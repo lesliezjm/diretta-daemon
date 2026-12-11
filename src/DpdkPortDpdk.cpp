@@ -9,6 +9,12 @@
 #include <vector>
 
 #if defined(DIRETTA_WITH_DPDK)
+#include <cerrno>
+#include <net/if.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include <rte_eal.h>
 #include <rte_cycles.h>
 #include <rte_ethdev.h>
@@ -19,12 +25,47 @@
 namespace dpdk_lite {
 namespace {
 
+constexpr char afPacketDevice[] = "net_af_packet0";
+
+bool readNetdev(const std::string& interface, std::uint16_t& mtu, bool& promiscuous, std::string& error) {
+    ifreq request{};
+    if (interface.size() >= sizeof(request.ifr_name)) {
+        error = "AF_PACKET interface name is too long";
+        return false;
+    }
+    std::memcpy(request.ifr_name, interface.c_str(), interface.size() + 1);
+
+    const int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        error = std::string("cannot open netdev query socket: ") + std::strerror(errno);
+        return false;
+    }
+    const int mtuResult = ioctl(fd, SIOCGIFMTU, &request);
+    const int kernelMtu = mtuResult == 0 ? request.ifr_mtu : 0;
+    const int flagsResult = mtuResult == 0 ? ioctl(fd, SIOCGIFFLAGS, &request) : -1;
+    const int queryError = errno;
+    close(fd);
+    if (flagsResult < 0) {
+        error = "cannot query AF_PACKET interface " + interface + ": " + std::strerror(queryError);
+        return false;
+    }
+    if (kernelMtu <= 0 || kernelMtu > RTE_ETHER_MTU) {
+        error = "AF_PACKET interface " + interface + " has unsupported MTU " + std::to_string(kernelMtu) +
+                " (maximum " + std::to_string(RTE_ETHER_MTU) + ")";
+        return false;
+    }
+    mtu = static_cast<std::uint16_t>(kernelMtu);
+    promiscuous = (request.ifr_flags & IFF_PROMISC) != 0;
+    return true;
+}
+
 class DpdkPort : public IDpdkPort {
 public:
     DpdkPort(std::uint16_t portId, MacAddr mac, Ipv6Addr ll, std::uint32_t mtu)
         : portId_(portId), mac_(mac), ll_(ll), mtu_(mtu) {}
 
     ~DpdkPort() override {
+        if (disablePromiscuous_) rte_eth_promiscuous_disable(portId_);
         if (started_) rte_eth_dev_stop(portId_);
         rte_eth_dev_close(portId_);
         if (mempool_) rte_mempool_free(mempool_);
@@ -73,6 +114,7 @@ public:
 
     rte_mempool* mempool_ = nullptr;
     bool started_ = false;
+    bool disablePromiscuous_ = false;
 
 private:
     std::uint16_t portId_;
@@ -83,23 +125,33 @@ private:
 
 }  // namespace
 
-std::unique_ptr<IDpdkPort> openDpdkPort(const std::string& pci, const std::string& wantMac,
-                                        int lcore, std::string& error) {
+std::unique_ptr<IDpdkPort> openDpdkPort(const std::string& pci, const std::string& interface,
+                                      const std::string& wantMac, std::string& error) {
+    const bool afPacket = !interface.empty();
+    const std::string& selector = afPacket ? interface : pci;
+    std::uint16_t mtu = 9000;
+    bool wasPromiscuous = false;
+    if (afPacket && !readNetdev(interface, mtu, wasPromiscuous, error)) return nullptr;
+
     // Keep EAL on the startup CPU. The SDK owns the playback thread.
     const int cpu = sched_getcpu();
     if (cpu < 0) {
         error = "cannot determine the DPDK initialization CPU";
         return nullptr;
     }
-    (void)lcore;
     std::vector<std::string> args{"DirettaRenderer", "--lcores", "0@" + std::to_string(cpu),
-        "--in-memory", "--file-prefix", "purealbum", "--huge-dir", "/dev/hugepages",
-        "-a", pci, "--log-level", "4"};
-    std::ifstream device("/sys/bus/pci/devices/" + pci + "/device");
-    std::string deviceId;
-    if (device >> deviceId; deviceId == "0x1a1d") {
-        // The verified I219-V port uses MSI rather than MSI-X.
-        args.insert(args.end(), {"--vfio-intr", "msi", "--iova-mode", "pa"});
+        "--file-prefix", "purealbum", "--log-level", "4"};
+    if (afPacket) {
+        args.insert(args.end(), {"--no-pci", "--no-huge", "--vdev",
+            std::string(afPacketDevice) + ",iface=" + interface + ",qpairs=1"});
+    } else {
+        args.insert(args.end(), {"--in-memory", "--huge-dir", "/dev/hugepages", "-a", pci});
+        std::ifstream device("/sys/bus/pci/devices/" + pci + "/device");
+        std::string deviceId;
+        if (device >> deviceId; deviceId == "0x1a1d") {
+            // The verified I219-V port uses MSI rather than MSI-X.
+            args.insert(args.end(), {"--vfio-intr", "msi", "--iova-mode", "pa"});
+        }
     }
     std::vector<char*> argv;
     for (auto& argument : args) argv.push_back(argument.data());
@@ -122,29 +174,34 @@ std::unique_ptr<IDpdkPort> openDpdkPort(const std::string& pci, const std::strin
     }
     std::uint16_t portId;
     rte_ether_addr mac{};
-    if (rte_eth_dev_get_port_by_name(pci.c_str(), &portId) != 0 ||
-        rte_eth_macaddr_get(portId, &mac) != 0) {
-        error = "DPDK found no usable Ethernet port at " + pci;
+    if (rte_eth_dev_get_port_by_name(afPacket ? afPacketDevice : pci.c_str(), &portId) != 0) {
+        error = "DPDK found no usable Ethernet port at " + selector;
+        rte_eal_cleanup();
+        return nullptr;
+    }
+    if (rte_eth_macaddr_get(portId, &mac) != 0) {
+        error = "cannot read DPDK MAC at " + selector;
+        rte_eth_dev_close(portId);
         rte_eal_cleanup();
         return nullptr;
     }
     MacAddr mine{};
     std::memcpy(mine.b, mac.addr_bytes, sizeof(mine.b));
-    constexpr std::uint32_t mtu = 9000;
     auto port = std::make_unique<DpdkPort>(portId, mine, Ipv6Addr::fromLinkLocalEui64(mine), mtu);
     char text[18];
     std::snprintf(text, sizeof(text), "%02x:%02x:%02x:%02x:%02x:%02x", mac.addr_bytes[0],
                   mac.addr_bytes[1], mac.addr_bytes[2], mac.addr_bytes[3], mac.addr_bytes[4],
                   mac.addr_bytes[5]);
     if (!wantMac.empty() && strcasecmp(wantMac.c_str(), text) != 0) {
-        error = std::string("the card at ") + pci + " has MAC " + text + ", expected " + wantMac;
+        error = "the port at " + selector + " has MAC " + text + ", expected " + wantMac;
         return nullptr;
     }
     rte_eth_conf conf{};
     conf.rxmode.mtu = mtu;
     if (rte_eth_dev_configure(portId, 1, 1, &conf) < 0) { error = "rte_eth_dev_configure failed"; return nullptr; }
-    rte_mempool* pool = rte_pktmbuf_pool_create("purealbum", 4096, 0, 0,
-                                                mtu + RTE_ETHER_HDR_LEN + RTE_PKTMBUF_HEADROOM, rte_socket_id());
+    const std::uint16_t dataRoom = afPacket ? RTE_MBUF_DEFAULT_BUF_SIZE
+                                           : mtu + RTE_ETHER_HDR_LEN + RTE_PKTMBUF_HEADROOM;
+    rte_mempool* pool = rte_pktmbuf_pool_create("purealbum", 4096, 0, 0, dataRoom, rte_socket_id());
     if (pool == nullptr) { error = "rte_pktmbuf_pool_create failed"; return nullptr; }
     port->mempool_ = pool;
     if (rte_eth_rx_queue_setup(portId, 0, 512, rte_eth_dev_socket_id(portId), nullptr, pool) < 0 ||
@@ -154,7 +211,13 @@ std::unique_ptr<IDpdkPort> openDpdkPort(const std::string& pci, const std::strin
     }
     if (rte_eth_dev_start(portId) < 0) { error = "rte_eth_dev_start failed"; return nullptr; }
     port->started_ = true;
-    if (rte_eth_allmulticast_enable(portId) != 0) {
+    if (afPacket) {
+        if (rte_eth_promiscuous_enable(portId) != 0) {
+            error = "cannot enable promiscuous reception on AF_PACKET interface " + interface;
+            return nullptr;
+        }
+        port->disablePromiscuous_ = !wasPromiscuous;
+    } else if (rte_eth_allmulticast_enable(portId) != 0) {
         error = "cannot enable multicast reception";
         return nullptr;
     }
@@ -176,8 +239,8 @@ std::unique_ptr<IDpdkPort> openDpdkPort(const std::string& pci, const std::strin
 #else  // !DIRETTA_WITH_DPDK
 
 namespace dpdk_lite {
-std::unique_ptr<IDpdkPort> openDpdkPort(const std::string&, const std::string&, int,
-                                        std::string& error) {
+std::unique_ptr<IDpdkPort> openDpdkPort(const std::string&, const std::string&, const std::string&,
+                                      std::string& error) {
     error = "built without DPDK";
     return nullptr;
 }
