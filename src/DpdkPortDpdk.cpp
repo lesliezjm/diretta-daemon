@@ -1,5 +1,6 @@
 #include "DpdkPort.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -26,6 +27,7 @@ namespace dpdk_lite {
 namespace {
 
 constexpr char afPacketDevice[] = "net_af_packet0";
+constexpr char rp1GemDevice[] = "net_rp1_gem0";
 
 bool readNetdev(const std::string& interface, std::uint16_t& mtu, bool& promiscuous, std::string& error) {
     ifreq request{};
@@ -126,9 +128,12 @@ private:
 }  // namespace
 
 std::unique_ptr<IDpdkPort> openDpdkPort(const std::string& pci, const std::string& interface,
-                                      const std::string& wantMac, std::string& error) {
+                                      const std::string& device, const std::string& wantMac,
+                                      std::string& error) {
     const bool afPacket = !interface.empty();
-    const std::string& selector = afPacket ? interface : pci;
+    const bool rp1Gem = !device.empty();
+    const std::string& selector = rp1Gem ? device : (afPacket ? interface : pci);
+    const char* portName = rp1Gem ? rp1GemDevice : (afPacket ? afPacketDevice : pci.c_str());
     std::uint16_t mtu = 9000;
     bool wasPromiscuous = false;
     if (afPacket && !readNetdev(interface, mtu, wasPromiscuous, error)) return nullptr;
@@ -141,14 +146,17 @@ std::unique_ptr<IDpdkPort> openDpdkPort(const std::string& pci, const std::strin
     }
     std::vector<std::string> args{"DirettaRenderer", "--lcores", "0@" + std::to_string(cpu),
         "--file-prefix", "purealbum", "--log-level", "4"};
-    if (afPacket) {
+    if (rp1Gem) {
+        args.insert(args.end(), {"--no-pci", "--no-huge", "--vdev",
+            std::string(rp1GemDevice) + ",dev=" + device});
+    } else if (afPacket) {
         args.insert(args.end(), {"--no-pci", "--no-huge", "--vdev",
             std::string(afPacketDevice) + ",iface=" + interface + ",qpairs=1"});
     } else {
         args.insert(args.end(), {"--in-memory", "--huge-dir", "/dev/hugepages", "-a", pci});
-        std::ifstream device("/sys/bus/pci/devices/" + pci + "/device");
+        std::ifstream devFile("/sys/bus/pci/devices/" + pci + "/device");
         std::string deviceId;
-        if (device >> deviceId; deviceId == "0x1a1d") {
+        if (devFile >> deviceId; deviceId == "0x1a1d") {
             // The verified I219-V port uses MSI rather than MSI-X.
             args.insert(args.end(), {"--vfio-intr", "msi", "--iova-mode", "pa"});
         }
@@ -174,7 +182,7 @@ std::unique_ptr<IDpdkPort> openDpdkPort(const std::string& pci, const std::strin
     }
     std::uint16_t portId;
     rte_ether_addr mac{};
-    if (rte_eth_dev_get_port_by_name(afPacket ? afPacketDevice : pci.c_str(), &portId) != 0) {
+    if (rte_eth_dev_get_port_by_name(portName, &portId) != 0) {
         error = "DPDK found no usable Ethernet port at " + selector;
         rte_eal_cleanup();
         return nullptr;
@@ -196,16 +204,24 @@ std::unique_ptr<IDpdkPort> openDpdkPort(const std::string& pci, const std::strin
         error = "the port at " + selector + " has MAC " + text + ", expected " + wantMac;
         return nullptr;
     }
+    rte_eth_dev_info devInfo{};
+    std::uint16_t rxDesc = 512;
+    std::uint16_t txDesc = 512;
+    if (rte_eth_dev_info_get(portId, &devInfo) == 0) {
+        if (devInfo.rx_desc_lim.nb_max > 0) rxDesc = std::min(rxDesc, devInfo.rx_desc_lim.nb_max);
+        if (devInfo.tx_desc_lim.nb_max > 0) txDesc = std::min(txDesc, devInfo.tx_desc_lim.nb_max);
+    }
     rte_eth_conf conf{};
     conf.rxmode.mtu = mtu;
     if (rte_eth_dev_configure(portId, 1, 1, &conf) < 0) { error = "rte_eth_dev_configure failed"; return nullptr; }
     const std::uint16_t dataRoom = afPacket ? RTE_MBUF_DEFAULT_BUF_SIZE
                                            : mtu + RTE_ETHER_HDR_LEN + RTE_PKTMBUF_HEADROOM;
-    rte_mempool* pool = rte_pktmbuf_pool_create("purealbum", 4096, 0, 0, dataRoom, rte_socket_id());
+    const unsigned poolSize = rp1Gem ? 1024U : 4096U;
+    rte_mempool* pool = rte_pktmbuf_pool_create("purealbum", poolSize, 0, 0, dataRoom, rte_socket_id());
     if (pool == nullptr) { error = "rte_pktmbuf_pool_create failed"; return nullptr; }
     port->mempool_ = pool;
-    if (rte_eth_rx_queue_setup(portId, 0, 512, rte_eth_dev_socket_id(portId), nullptr, pool) < 0 ||
-        rte_eth_tx_queue_setup(portId, 0, 512, rte_eth_dev_socket_id(portId), nullptr) < 0) {
+    if (rte_eth_rx_queue_setup(portId, 0, rxDesc, rte_eth_dev_socket_id(portId), nullptr, pool) < 0 ||
+        rte_eth_tx_queue_setup(portId, 0, txDesc, rte_eth_dev_socket_id(portId), nullptr) < 0) {
         error = "queue setup failed";
         return nullptr;
     }
@@ -222,10 +238,11 @@ std::unique_ptr<IDpdkPort> openDpdkPort(const std::string& pci, const std::strin
         return nullptr;
     }
     rte_eth_link link{};
-    for (int attempt = 0; attempt < 30; ++attempt) {
+    const int maxLinkAttempts = rp1Gem ? 60 : 30;
+    for (int attempt = 0; attempt < maxLinkAttempts; ++attempt) {
         if (rte_eth_link_get_nowait(portId, &link) == 0 && link.link_status) {
             // Give the switch time to forward on the reclaimed link.
-            rte_delay_us_sleep(2000000);
+            rte_delay_us_sleep(rp1Gem ? 1000000 : 2000000);
             return port;
         }
         rte_delay_us_sleep(100000);
@@ -240,7 +257,7 @@ std::unique_ptr<IDpdkPort> openDpdkPort(const std::string& pci, const std::strin
 
 namespace dpdk_lite {
 std::unique_ptr<IDpdkPort> openDpdkPort(const std::string&, const std::string&, const std::string&,
-                                      std::string& error) {
+                                      const std::string&, std::string& error) {
     error = "built without DPDK";
     return nullptr;
 }

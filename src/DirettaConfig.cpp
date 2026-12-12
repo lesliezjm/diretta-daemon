@@ -327,7 +327,7 @@ ParseResult parseConfig(const std::map<std::string, std::string>& overrides,
         "TRANSFER_MODE", "TRANSFER_FRAGMENTS", "PCM_OUTPUT_MODE",
         "TARGET_PROFILE_LIMIT", "TARGET_PROFILE_LIMIT_TIME", "MS_MODE_REQUEST",
         "CPU_AUDIO", "CPU_OTHER", "CPU_OTHER_RANGE",
-        "RENDERER_NAME", "FLEX_CYCLE", "NIC_MODE", "DPDK_PCI", "DPDK_INTERFACE", "DPDK_MAC",
+        "RENDERER_NAME", "FLEX_CYCLE", "NIC_MODE", "DPDK_PCI", "DPDK_INTERFACE", "DPDK_DEVICE", "DPDK_MAC",
     };
     for (const auto& [key, value] : overrides) {
         (void)value;
@@ -413,12 +413,17 @@ ParseResult parseConfig(const std::map<std::string, std::string>& overrides,
     }
     const auto pci = overrides.find("DPDK_PCI");
     const auto interface = overrides.find("DPDK_INTERFACE");
+    const auto device = overrides.find("DPDK_DEVICE");
     const auto mac = overrides.find("DPDK_MAC");
     if (pci != overrides.end()) result.config.dpdkPci = pci->second;
     if (interface != overrides.end()) result.config.dpdkInterface = interface->second;
+    if (device != overrides.end()) result.config.dpdkDevice = device->second;
     if (mac != overrides.end()) result.config.dpdkMac = mac->second;
-    if (pci != overrides.end() && interface != overrides.end())
-        addError(result, "DPDK_PCI and DPDK_INTERFACE are mutually exclusive");
+    const int dpdkSelectors = (pci != overrides.end() ? 1 : 0) +
+                              (interface != overrides.end() ? 1 : 0) +
+                              (device != overrides.end() ? 1 : 0);
+    if (dpdkSelectors > 1)
+        addError(result, "DPDK_PCI, DPDK_INTERFACE, and DPDK_DEVICE are mutually exclusive");
     if (result.config.nicMode == NicMode::Dpdk) {
         const auto validHex = [](const std::string& value, const std::string& pattern) {
             if (value.size() != pattern.size()) return false;
@@ -431,7 +436,21 @@ ParseResult parseConfig(const std::map<std::string, std::string>& overrides,
             }
             return true;
         };
-        if (interface != overrides.end()) {
+        if (device != overrides.end()) {
+            const auto& path = result.config.dpdkDevice;
+            const bool prefixOk = path.size() > 5 && path.size() < 128 &&
+                                  path.compare(0, 5, "/dev/") == 0;
+            bool charsOk = prefixOk && path.find("..") == std::string::npos;
+            for (std::size_t i = 5; charsOk && i < path.size(); ++i) {
+                const char c = path[i];
+                const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                                (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+                if (!ok) charsOk = false;
+            }
+            if (!charsOk) {
+                addError(result, "DPDK_DEVICE must be a /dev/ device node without DPDK argument delimiters");
+            }
+        } else if (interface != overrides.end()) {
             const auto& name = result.config.dpdkInterface;
             if (name.empty() || name.size() >= IF_NAMESIZE || name == "." || name == ".." ||
                 name.find_first_of("/: \t\n\r\v\f,=[]") != std::string::npos ||
@@ -439,7 +458,7 @@ ParseResult parseConfig(const std::map<std::string, std::string>& overrides,
                 addError(result, "DPDK_INTERFACE must be a Linux interface name without DPDK argument delimiters");
             }
         } else if (pci == overrides.end()) {
-            addError(result, "DPDK mode requires DPDK_PCI or DPDK_INTERFACE");
+            addError(result, "DPDK mode requires DPDK_PCI, DPDK_INTERFACE, or DPDK_DEVICE");
         } else if (!validHex(result.config.dpdkPci, "xxxx:xx:xx.x") ||
                    result.config.dpdkPci[8] > '1' || result.config.dpdkPci.back() > '7') {
             addError(result, "DPDK_PCI must be a PCI address");
@@ -503,6 +522,7 @@ CommandLineResult parseCommandLine(int argc, char* argv[], std::size_t onlineCpu
         {"--nic-mode", "NIC_MODE"},
         {"--dpdk-pci", "DPDK_PCI"},
         {"--dpdk-interface", "DPDK_INTERFACE"},
+        {"--dpdk-device", "DPDK_DEVICE"},
         {"--dpdk-mac", "DPDK_MAC"},
         {"--renderer-name", "RENDERER_NAME"},
         {"--cpu-audio", "CPU_AUDIO"},

@@ -49,6 +49,7 @@ struct DirettaConfig {
     NicMode nicMode = NicMode::Kernel;
     std::string dpdkPci;
     std::string dpdkInterface;
+    std::string dpdkDevice;
     std::string dpdkMac;
     int threadMode = 1;
     unsigned int cycleTimeUs = 10000;

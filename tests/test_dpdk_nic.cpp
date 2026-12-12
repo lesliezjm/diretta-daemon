@@ -29,6 +29,14 @@ void testPlan() {
     expect(!planNicSockets(cfg, false).useDpdk, "AF_PACKET requires a DPDK build");
     cfg.dpdkPci = "0000:00:1f.6";
     expect(!planNicSockets(cfg, true).useDpdk, "DPDK rejects conflicting port selectors");
+
+    cfg.dpdkPci.clear();
+    cfg.dpdkInterface.clear();
+    cfg.dpdkDevice = "/dev/rp1-gem-uio";
+    expect(planNicSockets(cfg, true).useDpdk, "DPDK accepts a device node without PCI or Linux interface");
+    expect(!planNicSockets(cfg, false).useDpdk, "RP1 GEM device requires a DPDK build");
+    cfg.dpdkInterface = "eth0";
+    expect(!planNicSockets(cfg, true).useDpdk, "DPDK rejects device node combined with Linux interface");
 }
 }  // namespace
 

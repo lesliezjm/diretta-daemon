@@ -8,8 +8,11 @@ NicSocketPlan planNicSockets(const DirettaConfig& config, bool dpdkBuilt) {
     NicSocketPlan plan;
     if (config.nicMode != NicMode::Dpdk) { plan.reason = "kernel mode"; return plan; }
     if (!dpdkBuilt) { plan.reason = "built without DPDK"; return plan; }
-    if (config.dpdkPci.empty() == config.dpdkInterface.empty()) {
-        plan.reason = "DPDK needs exactly one of a PCI address and a Linux interface";
+    const int selectors = (!config.dpdkPci.empty() ? 1 : 0) +
+                          (!config.dpdkInterface.empty() ? 1 : 0) +
+                          (!config.dpdkDevice.empty() ? 1 : 0);
+    if (selectors != 1) {
+        plan.reason = "DPDK needs exactly one of a PCI address, Linux interface, or device node";
         return plan;
     }
     plan.useDpdk = true;
@@ -26,7 +29,8 @@ std::unique_ptr<NicSockets> NicSockets::open(const DirettaConfig& config, std::s
 
     auto sockets = std::unique_ptr<NicSockets>(new NicSockets());
     std::string error;
-    sockets->port_ = dpdk_lite::openDpdkPort(config.dpdkPci, config.dpdkInterface, config.dpdkMac, error);
+    sockets->port_ = dpdk_lite::openDpdkPort(config.dpdkPci, config.dpdkInterface, config.dpdkDevice,
+                                             config.dpdkMac, error);
     if (sockets->port_ == nullptr) { reason = error; return nullptr; }
     sockets->sock_ = std::make_unique<dpdk_lite::DpdkEthernetSocket>(*sockets->port_);
     reason.clear();

@@ -193,6 +193,22 @@ void testDedicatedNicConfig() {
            "AF_PACKET command-line options");
     char* mixedArgv[] = {program, option1, value1, option2, value2, interfaceOption, interfaceName, option3, value3};
     expect(!parseCommandLine(9, mixedArgv, 8).ok, "PCI and AF_PACKET command-line options are exclusive");
+
+    const auto rp1Dev = parseConfig({{"NIC_MODE", "dpdk"}, {"DPDK_DEVICE", "/dev/rp1-gem-uio"},
+                                     {"DPDK_MAC", "08:bf:b8:c9:15:b2"}}, 8);
+    expect(rp1Dev.ok && rp1Dev.config.nicMode == NicMode::Dpdk && rp1Dev.config.dpdkDevice == "/dev/rp1-gem-uio",
+           "valid RP1 GEM device NIC");
+    expectRejected({{"NIC_MODE", "dpdk"}, {"DPDK_DEVICE", "/dev/rp1-gem-uio"}}, "RP1 GEM device requires MAC");
+    for (const std::string bad : {"", "/dev/", "/dev/..", "/dev/a/b", "/tmp/rp1-gem-uio", "/dev/rp1,bad=1", "/dev/rp1[0]"}) {
+        expectRejected({{"NIC_MODE", "dpdk"}, {"DPDK_DEVICE", bad},
+                        {"DPDK_MAC", "08:bf:b8:c9:15:b2"}}, "invalid DPDK device node");
+    }
+    char devOption[] = "--dpdk-device", devPath[] = "/dev/rp1-gem-uio";
+    char* devArgv[] = {program, option1, value1, devOption, devPath, option3, value3};
+    const auto devCommand = parseCommandLine(7, devArgv, 8);
+    expect(devCommand.ok && devCommand.config.diretta.dpdkDevice == devPath, "RP1 GEM command-line options");
+    char* mixedDevArgv[] = {program, option1, value1, interfaceOption, interfaceName, devOption, devPath, option3, value3};
+    expect(!parseCommandLine(9, mixedDevArgv, 8).ok, "AF_PACKET and device node command-line options are exclusive");
 }
 
 }  // namespace
